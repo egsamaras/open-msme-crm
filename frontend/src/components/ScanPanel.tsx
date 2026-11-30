@@ -20,7 +20,11 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
   const parentDone = status === 'COMPLETED'
   const parent = useAgentRun(parentDone ? runId : null)
   const children = useChildRuns(parentDone ? runId : null)
-  const result = parent.data?.result as { signals_found?: number; new_signals?: number } | null | undefined
+  const result = parent.data?.result as
+    | { signals_found?: number; new_signals?: number; raised_to_high?: number }
+    | null
+    | undefined
+  const raised = result?.raised_to_high ?? 0
   const stillRunning = status === 'RUNNING' || (children.data?.some((c) => c.status === 'RUNNING') ?? false)
   const settled = parentDone && children.isSuccess && !stillRunning
 
@@ -39,7 +43,7 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
           </h2>
           {!compact && (
             <p className="text-xs text-slate-500">
-              Fixed rules check {wholeBank ? 'every account in the bank' : 'your accounts'}. Each company with a new alert gets its own agent review, which waits for approval.
+              Fixed rules check {wholeBank ? 'every account in the bank' : 'your accounts'}. Each company with a new alert, or an open High one never escalated, gets its own agent review, which waits for approval.
             </p>
           )}
         </div>
@@ -66,8 +70,9 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
           {status === 'FAILED' && <Badge tone="bad">Scan failed</Badge>}
           {parentDone && result && (
             <p className="text-sm text-slate-700">
-              {result.signals_found} alert{result.signals_found === 1 ? '' : 's'} across {wholeBank ? 'the bank' : 'your accounts'}, {result.new_signals} new.
-              {result.new_signals === 0 && ' Nothing new to review.'}
+              {result.signals_found} alert{result.signals_found === 1 ? '' : 's'} across {wholeBank ? 'the bank' : 'your accounts'}, {result.new_signals} new
+              {raised > 0 && `, ${raised} raised to High`}.
+              {result.new_signals === 0 && raised === 0 && ' Nothing new to review.'}
             </p>
           )}
           {children.data && children.data.length > 0 && (

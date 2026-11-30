@@ -2,7 +2,8 @@
 
 Parent graph `ews_scan`:
     scan_portfolio (deterministic rules) -> create_ews_records -> fan_out
-`fan_out` creates one child run per company with NEW signals; `drive_scan` then runs each child.
+`fan_out` creates one child run per company with NEW signals, or with refreshed ones that are OPEN,
+HIGH or CRITICAL and were never escalated (`raised_to_high`); `drive_scan` then runs each child.
 Children run after the parent finishes, as their own threads, so each pauses and resumes on its
 own approval.
 
@@ -19,7 +20,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
+from sqlalchemy import exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import runtime
@@ -29,7 +30,7 @@ from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
 from app.core.config import get_settings
 from app.db.session import get_sessionmaker
-from app.models import AgentRun, Company, Contact, EarlyWarningSignal, User
+from app.models import AgentRun, ApprovalItem, Company, Contact, EarlyWarningSignal, User
 from app.models.base import utcnow
 from app.models.enums import ActionType, DocumentType, EwsStatus, EwsTrigger, Severity
 from app.services import audit
@@ -151,11 +152,43 @@ async def _mark_not_in_force(
     return marked
 
 
+async def _ever_escalated(session: AsyncSession, signal_id: uuid.UUID) -> bool:
+    """Whether an escalation was ever proposed for the signal, whatever its decision.
+
+    The approval's payload is the record: a refresh replaces a signal's metrics wholesale, and
+    reviewers can't edit the signal ids (`LOCKED_FIELDS`).
+    """
+    escalated = await session.scalar(
+        select(
+            exists().where(
+                ApprovalItem.action_type == ActionType.ESCALATE_EWS,
+                ApprovalItem.proposed_payload.contains({"signal_ids": [str(signal_id)]}),
+            )
+        )
+    )
+    return bool(escalated)
+
+
+async def _escalation_due(session: AsyncSession, sig: EarlyWarningSignal) -> bool:
+    """A refreshed signal deserves the escalation a new signal of its severity would get: it is
+    HIGH or CRITICAL, still OPEN (one under investigation is already with credit), and no
+    escalation was ever proposed for it. That needs no memory of its earlier severity, so it also
+    catches one that rose to HIGH, one whose earlier review failed or never ran, and one that was
+    already HIGH before refreshes could escalate. None is escalated twice."""
+    return (
+        sig.severity.value in ESCALATE
+        and sig.status == EwsStatus.OPEN
+        and not await _ever_escalated(session, sig.id)
+    )
+
+
 async def create_ews_records(state: ScanState) -> ScanState:
-    """Insert new signals; refresh the metrics of ones already open; mark open expiry signals whose
-    document is no longer in force. Safe to re-run."""
+    """Insert new signals; refresh the metrics of ones already open, flagging for a review those
+    that are HIGH or CRITICAL and were never escalated (`raised_to_high`); mark open expiry signals
+    whose document is no longer in force. Safe to re-run."""
     ctx = current()
     new: dict[str, list[str]] = {}
+    raised: dict[str, list[str]] = {}
     refreshed = 0
     async with get_sessionmaker()() as session:
         # One scan writes signals at a time, so two concurrent scans can't double-insert.
@@ -184,6 +217,8 @@ async def create_ews_records(state: ScanState) -> ScanState:
                     match.metrics = item["metrics"]
                     match.severity = Severity(item["severity"])
                     refreshed += 1
+                    if await _escalation_due(session, match):
+                        raised.setdefault(company_id, []).append(str(match.id))
                     continue
                 sig_id = uuid.uuid5(
                     _NS,
@@ -220,14 +255,23 @@ async def create_ews_records(state: ScanState) -> ScanState:
         {
             "new_signals": sum(len(v) for v in new.values()),
             "refreshed_signals": refreshed,
+            "raised_to_high": sum(len(v) for v in raised.values()),
             "marked_not_in_force": marked,
         },
     )
-    return {"flagged": [{"company_id": c, "signal_ids": ids} for c, ids in new.items()]}
+    # One entry per company, so a company with both new signals and ones due an escalation gets one
+    # review.
+    return {
+        "flagged": [
+            {"company_id": c, "signal_ids": new.get(c, []), "raised_signal_ids": raised.get(c, [])}
+            for c in {**new, **raised}
+        ]
+    }
 
 
 async def fan_out(state: ScanState) -> ScanState:
-    """Create one child run per company with new signals. `drive_scan` executes them."""
+    """Create one child run per company with new signals or refreshed ones due an escalation.
+    `drive_scan` executes them."""
     ctx = current()
     out = []
     async with get_sessionmaker()() as session:
@@ -239,6 +283,7 @@ async def fan_out(state: ScanState) -> ScanState:
         }
         for f in state["flagged"]:
             cid = uuid.UUID(f["company_id"])
+            raised = f.get("raised_signal_ids", [])
             child = existing.get(cid) or await runtime.create_run(
                 session,
                 agent_name=REVIEW,
@@ -252,7 +297,9 @@ async def fan_out(state: ScanState) -> ScanState:
                 {
                     "company_id": f["company_id"],
                     "company_name": company.trading_name or company.legal_name,
-                    "signal_ids": f["signal_ids"],
+                    # Everything the review covers; `new_signals` counts only the new ones.
+                    "signal_ids": f["signal_ids"] + raised,
+                    "raised_signal_ids": raised,
                     "child_run_id": str(child.id),
                 }
             )
@@ -261,7 +308,8 @@ async def fan_out(state: ScanState) -> ScanState:
     result = {
         "companies_flagged": len(state["findings"]),
         "signals_found": total_findings,
-        "new_signals": sum(len(f["signal_ids"]) for f in out),
+        "new_signals": sum(len(f["signal_ids"]) for f in state["flagged"]),
+        "raised_to_high": sum(len(f["raised_signal_ids"]) for f in out),
         "reviews": out,
     }
     ctx.tool(

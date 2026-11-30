@@ -27,7 +27,8 @@ async def main() -> None:
             result = done.result or {}
         print(
             f"Scan {done.status.value}: {result.get('signals_found', 0)} signal(s) found, "
-            f"{result.get('new_signals', 0)} new, {len(result.get('reviews', []))} review(s) "
+            f"{result.get('new_signals', 0)} new, {result.get('raised_to_high', 0)} raised to "
+            f"high, {len(result.get('reviews', []))} review(s) "
             "waiting for approval."
         )
     finally:
