@@ -10,11 +10,22 @@ const DEAL = {
   product: 'TRADE_FINANCE_LC', stage: 'DOC_COLLECTION', requested_amount: '5141500.00', probability_pct: 40,
   expected_close: '2026-12-02', owner_name: 'Layla Rahman', has_draft_cam: false,
   checklist: [
-    { doc_type: 'TRADE_LICENSE', state: 'VERIFIED', document_id: 'x', expiry_date: '2028-04-08' },
-    { doc_type: 'FINANCIAL_STATEMENT', state: 'MISSING', document_id: null, expiry_date: null },
+    { doc_type: 'TRADE_LICENSE', state: 'VERIFIED', document_id: 'x', expiry_date: '2028-04-08', newer_upload: null },
+    { doc_type: 'FINANCIAL_STATEMENT', state: 'MISSING', document_id: null, expiry_date: null, newer_upload: null },
   ],
   checklist_complete: false,
   allowed_stages: ['LEAD', 'QUALIFICATION', 'CREDIT_UNDERWRITING', 'LOST'],
+}
+
+function renderDrawer(deal: unknown) {
+  vi.stubGlobal('fetch', vi.fn(async () => json(200, deal)))
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <MemoryRouter>
+        <DealDrawer dealId="d1" onClose={() => {}} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
 }
 
 function json(status: number, body: unknown) {
@@ -52,5 +63,23 @@ describe('DealDrawer', () => {
 
     await user.keyboard('{Escape}')
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('notes a newer upload under the document in force', async () => {
+    renderDrawer({
+      ...DEAL,
+      checklist: [
+        { doc_type: 'TRADE_LICENSE', state: 'VERIFIED', document_id: 'x', expiry_date: '2028-04-08', newer_upload: { document_id: 'y', state: 'PENDING' } },
+        { doc_type: 'CR_CERTIFICATE', state: 'EXPIRED', document_id: 'z', expiry_date: '2026-01-31', newer_upload: { document_id: 'w', state: 'REJECTED' } },
+        { doc_type: 'FINANCIAL_STATEMENT', state: 'MISSING', document_id: null, expiry_date: null, newer_upload: null },
+      ],
+    })
+    const licence = (await screen.findByText('Trade licence')).closest('li')
+    expect(licence).toHaveTextContent('Verified')
+    expect(licence).toHaveTextContent('Renewal uploaded, waiting for its check')
+    const certificate = screen.getByText('CR certificate').closest('li')
+    expect(certificate).toHaveTextContent('Expired')
+    expect(certificate).toHaveTextContent('A newer upload was rejected')
+    expect(screen.getByText('Financial statements').closest('li')).not.toHaveTextContent('upload')
   })
 })

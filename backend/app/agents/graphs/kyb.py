@@ -8,7 +8,8 @@
 
 Document text is untrusted data (SPEC 4.1, rule 5). The extraction node can only return fields;
 validation and reconciliation are deterministic, and the only writes without a person's approval
-are marking a clean document verified and recording what was extracted.
+are marking a clean document verified and recording what was extracted, and, when that completes a
+renewal, clearing the account's PENDING_RENEWAL status.
 """
 
 import json
@@ -20,6 +21,7 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.context import current
 from app.agents.hitl import Proposal, add_approval_step
@@ -29,9 +31,16 @@ from app.core.config import get_settings
 from app.db.session import get_sessionmaker
 from app.models import BeneficialOwner, Company, Document, FinancialSnapshot
 from app.models.base import utcnow
-from app.models.enums import ActionType, DocumentType, PeriodType, VerificationStatus
+from app.models.enums import (
+    ActionType,
+    DocumentType,
+    KybStatus,
+    PeriodType,
+    VerificationStatus,
+)
 from app.services import audit
 from app.services import financial_math as fm
+from app.services.ews_rules import EXPIRING_DOCS, renewal_complete
 from app.services.kyb import ExtractedFields, reconcile, validate
 
 AGENT = "kyb_intake"
@@ -167,7 +176,8 @@ def route(state: State) -> str:
 
 
 async def mark_verified(state: State) -> State:
-    """The one write without a person: a clean document is marked verified."""
+    """The one write without a person: a clean document is marked verified, and a licence or
+    certificate that completes a renewal also clears the account's PENDING_RENEWAL status."""
     ctx = current()
     extracted = state["extracted"]
     async with get_sessionmaker()() as session:
@@ -186,9 +196,49 @@ async def mark_verified(state: State) -> State:
             actor_agent=AGENT,
             actor_user_id=ctx.user_id,
         )
+        output: dict[str, Any] = {"status": "VERIFIED"}
+        if doc.doc_type in EXPIRING_DOCS and await _clear_pending_renewal(session, doc):
+            output["kyb_status"] = {
+                "from": KybStatus.PENDING_RENEWAL.value,
+                "to": KybStatus.VERIFIED.value,
+            }
         await session.commit()
-    ctx.tool("mark_verified", {"document_id": state["document_id"]}, {"status": "VERIFIED"})
+    ctx.tool("mark_verified", {"document_id": state["document_id"]}, output)
     return {}
+
+
+async def _clear_pending_renewal(session: AsyncSession, doc: Document) -> bool:
+    """A verified renewal clears PENDING_RENEWAL once neither licence nor certificate in force is
+    within the expiry alert's window. FLAGGED is never cleared this way (the demo has no action that
+    clears a flag)."""
+    ctx = current()
+    company = await session.get(Company, doc.company_id)
+    assert company is not None
+    if company.kyb_status != KybStatus.PENDING_RENEWAL:
+        return False
+    # The query flushes first, so it sees this document as verified with its new date.
+    docs = await session.scalars(
+        select(Document).where(
+            Document.company_id == company.id, Document.doc_type.in_(EXPIRING_DOCS)
+        )
+    )
+    if not renewal_complete(docs, utcnow().date(), get_settings().ews_doc_expiry_days):
+        return False
+    company.kyb_status = KybStatus.VERIFIED
+    await audit.record(
+        session,
+        action="company.kyb_status",
+        entity_type="company",
+        entity_id=company.id,
+        payload={
+            "document_id": str(doc.id),
+            "from": KybStatus.PENDING_RENEWAL.value,
+            "to": KybStatus.VERIFIED.value,
+        },
+        actor_agent=AGENT,
+        actor_user_id=ctx.user_id,
+    )
+    return True
 
 
 def propose_update(state: dict[str, Any]) -> Proposal:

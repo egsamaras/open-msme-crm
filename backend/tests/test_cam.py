@@ -8,9 +8,10 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.graphs import cam
 from app.db.seed import sid
-from app.models import AuditEvent, Deal, FinancialSnapshot, Task
-from app.models.enums import DealStage, PeriodType, Product
+from app.models import AuditEvent, Deal, Document, FinancialSnapshot, Task
+from app.models.enums import DealStage, DocumentType, PeriodType, Product
 from app.services import audit
 from app.services import financial_math as fm
 from tests.conftest import login
@@ -224,3 +225,75 @@ async def test_four_eyes_and_a_deal_moved_while_waiting(
     assert deal is not None and deal.stage == DealStage.DOC_COLLECTION
     deal.stage = DealStage.CREDIT_UNDERWRITING  # put it back for later test modules
     await session.commit()
+
+
+async def test_memo_facts_use_the_licence_in_force_and_note_a_renewal(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """A renewal waiting for its check doesn't make the memo call the licence unverified, and the
+    memo's citations still pass the check. The mock cites no documents, so the unit test below
+    pins that a newer upload's id may be cited."""
+    deal = await session.get(Deal, GOLDEN_DEAL)
+    assert deal is not None
+    renewal = Document(
+        company_id=deal.company_id,
+        doc_type=DocumentType.TRADE_LICENSE,
+        file_name="renewal.txt",
+    )
+    session.add(renewal)
+    await session.commit()
+    try:
+        r = await _start(client, GOLDEN_DEAL, "admin@demo.local")
+        assert r.status_code == 202, r.text
+        run = await _run(client, r.json()["id"])
+        assert run["status"] == "AWAITING_APPROVAL"
+        facts = next(e for e in run["trace"] if e.get("name") == "gather_deal_and_exposure")
+        licence = next(d for d in facts["output"]["documents"] if d["doc_type"] == "TRADE_LICENSE")
+        assert licence["state"] == "VERIFIED"
+        assert licence["id"] == str(sid("doc", "lulu-bakers", "licence"))
+        assert licence["newer_upload"] == {"id": str(renewal.id), "state": "PENDING"}
+        risks = next(
+            s["body"] for s in run["result"]["sections"] if s["key"] == "risks_and_mitigants"
+        )
+        assert "trade license renewal uploaded, waiting for its check" in risks
+        assert "trade license (" not in risks  # the licence in force isn't a gap
+        assert "financial statement (missing)" in risks
+
+        item = await _approval(client, run["id"])
+        await login(client, "credit@demo.local")
+        r = await client.post(
+            f"/api/approvals/{item['id']}/resolve",
+            json={"decision": "REJECT", "note": "Test memo only"},
+        )
+        assert r.status_code == 200, r.text
+    finally:
+        await session.delete(renewal)
+        await session.commit()
+
+
+def test_a_newer_upload_may_be_cited() -> None:
+    """The memo may cite a renewal noted on a checklist row, not only the document in force."""
+    in_force, renewal = uuid.uuid4(), uuid.uuid4()
+    facts: dict[str, Any] = {
+        "deal": {"id": str(GOLDEN_DEAL)},
+        "company": {"id": str(uuid.uuid4())},
+        "facilities": [],
+        "snapshots": [],
+        "open_signals": [],
+        "documents": [
+            {
+                "id": str(in_force),
+                "doc_type": "TRADE_LICENSE",
+                "state": "VERIFIED",
+                "newer_upload": {"id": str(renewal), "state": "PENDING"},
+            },
+            {
+                "id": None,
+                "doc_type": "FINANCIAL_STATEMENT",
+                "state": "MISSING",
+                "newer_upload": None,
+            },
+        ],
+    }
+    allowed = cam._allowed(facts)
+    assert {in_force, renewal} <= allowed

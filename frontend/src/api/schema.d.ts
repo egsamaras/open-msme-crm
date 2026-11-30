@@ -1000,6 +1000,8 @@ export interface components {
             document_id: string | null;
             /** Expiry Date */
             expiry_date: string | null;
+            /** @description Trade licence and CR certificate only: the newest pending or rejected upload added after the document in force */
+            newer_upload: components["schemas"]["NewerUpload"] | null;
             /**
              * State
              * @enum {string}
@@ -1391,6 +1393,22 @@ export interface components {
          * @enum {string}
          */
         MsmeTier: "MICRO" | "SMALL" | "MEDIUM";
+        /**
+         * NewerUpload
+         * @description A later upload of a type with a document in force that hasn't replaced it.
+         */
+        NewerUpload: {
+            /**
+             * Document Id
+             * Format: uuid
+             */
+            document_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "PENDING" | "REJECTED";
+        };
         /** OwnerOut */
         OwnerOut: {
             /** Full Name */

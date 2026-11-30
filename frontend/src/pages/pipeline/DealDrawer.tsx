@@ -14,6 +14,11 @@ const STATE_ICON = {
   REJECTED: <CircleAlert className="size-4 text-rose-600" aria-hidden />,
 } as const
 
+const NEWER_UPLOAD = {
+  PENDING: 'Renewal uploaded, waiting for its check',
+  REJECTED: 'A newer upload was rejected',
+} as const
+
 function StageMover({ deal }: { deal: DealDetail }) {
   const id = useId()
   const update = useUpdateDeal(deal.id)
@@ -112,15 +117,21 @@ export function DealDrawer({ dealId, onClose }: { dealId: string; onClose: () =>
               </div>
               <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200">
                 {deal.data.checklist.map((c) => (
-                  <li key={c.doc_type} className="flex items-center justify-between gap-2 px-3 py-2">
-                    <span className="flex items-center gap-2">
-                      {STATE_ICON[c.state]}
-                      {DOC_LABEL[c.doc_type]}
-                    </span>
-                    <span className="text-xs text-slate-500">
-                      {c.state.charAt(0) + c.state.slice(1).toLowerCase()}
-                      {c.expiry_date && ` · exp. ${formatDate(c.expiry_date)}`}
-                    </span>
+                  <li key={c.doc_type} className="px-3 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2">
+                        {STATE_ICON[c.state]}
+                        {DOC_LABEL[c.doc_type]}
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {c.state.charAt(0) + c.state.slice(1).toLowerCase()}
+                        {c.expiry_date && ` · exp. ${formatDate(c.expiry_date)}`}
+                      </span>
+                    </div>
+                    {/* The row shows the document in force; a later upload that hasn't replaced it is noted here. */}
+                    {c.newer_upload && (
+                      <p className="mt-0.5 pl-6 text-xs text-slate-500">{NEWER_UPLOAD[c.newer_upload.state]}</p>
+                    )}
                   </li>
                 ))}
               </ul>

@@ -2,10 +2,12 @@
 
 from collections.abc import Iterable
 from datetime import date
+from typing import Literal
 
 from app.models import Document
 from app.models.enums import DealStage, DocumentType, Role, VerificationStatus
-from app.schemas.crm import ChecklistItem, ChecklistState
+from app.schemas.crm import ChecklistItem, ChecklistState, NewerUpload
+from app.services.ews_rules import documents_in_force
 
 REQUIRED_DOCUMENTS: tuple[DocumentType, ...] = (
     DocumentType.TRADE_LICENSE,
@@ -33,15 +35,53 @@ def _doc_state(doc: Document, today: date) -> ChecklistState:
     return doc.verification_status.value
 
 
+def _newer_upload(docs: list[Document], held: Document) -> NewerUpload | None:
+    """The newest pending or rejected upload added after `held`, the document in force."""
+    newer = [
+        d
+        for d in docs
+        if d.doc_type == held.doc_type
+        and d.created_at > held.created_at
+        and d.verification_status in (VerificationStatus.PENDING, VerificationStatus.REJECTED)
+    ]
+    if not newer:
+        return None
+    latest = max(newer, key=lambda d: d.created_at)
+    state: Literal["PENDING", "REJECTED"] = (
+        "PENDING" if latest.verification_status == VerificationStatus.PENDING else "REJECTED"
+    )
+    return NewerUpload(document_id=latest.id, state=state)
+
+
 def build_checklist(documents: Iterable[Document], today: date) -> list[ChecklistItem]:
-    """One row per required document type, using the newest document of that type."""
+    """One row per required document type.
+
+    The trade licence and CR certificate show the document in force (`documents_in_force`), so a
+    newer pending, rejected or lapsed copy doesn't hide a valid verified one; a pending or rejected
+    upload after it is noted as `newer_upload`. With nothing in force, and for the other types,
+    the row shows the newest document of that type, whatever its status.
+    """
+    docs = list(documents)
+    in_force = documents_in_force(docs)
     newest: dict[DocumentType, Document] = {}
-    for doc in documents:
+    for doc in docs:
         current = newest.get(doc.doc_type)
         if current is None or doc.created_at > current.created_at:
             newest[doc.doc_type] = doc
     items = []
     for doc_type in REQUIRED_DOCUMENTS:
+        if doc_type in in_force:
+            expiry, held = in_force[doc_type]
+            items.append(
+                ChecklistItem(
+                    doc_type=doc_type,
+                    state="EXPIRED" if expiry < today else "VERIFIED",
+                    document_id=held.id,
+                    expiry_date=expiry,
+                    newer_upload=_newer_upload(docs, held),
+                )
+            )
+            continue
         found = newest.get(doc_type)
         items.append(
             ChecklistItem(
@@ -49,6 +89,7 @@ def build_checklist(documents: Iterable[Document], today: date) -> list[Checklis
                 state=_doc_state(found, today) if found else "MISSING",
                 document_id=found.id if found else None,
                 expiry_date=found.expiry_date if found else None,
+                newer_upload=None,
             )
         )
     return items

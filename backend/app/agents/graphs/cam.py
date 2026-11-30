@@ -184,8 +184,18 @@ async def gather_deal_and_exposure(state: State) -> State:
             }
             for e in signals
         ],
+        # The checklist's rows: for the licence and certificate, the document in force.
         "documents": [
-            {"doc_type": c.doc_type.value, "state": c.state, "id": _s_id(c.document_id)}
+            {
+                "doc_type": c.doc_type.value,
+                "state": c.state,
+                "id": _s_id(c.document_id),
+                "newer_upload": (
+                    {"id": str(c.newer_upload.document_id), "state": c.newer_upload.state}
+                    if c.newer_upload
+                    else None
+                ),
+            }
             for c in build_checklist(documents, today)
         ],
         "owners": [
@@ -292,6 +302,7 @@ def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     ids = {uuid.UUID(facts["deal"]["id"]), uuid.UUID(facts["company"]["id"])}
     for key in ("facilities", "snapshots", "open_signals", "documents"):
         ids.update(uuid.UUID(x["id"]) for x in facts[key] if x.get("id"))
+    ids.update(uuid.UUID(x["newer_upload"]["id"]) for x in facts["documents"] if x["newer_upload"])
     return ids
 
 
@@ -388,9 +399,19 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
     grade = ctx["calculated"]["risk_grade"]
     signals = ctx["open_signals"]
     gaps = [
-        x["doc_type"].replace("_", " ").lower()
+        f"{x['doc_type'].replace('_', ' ').lower()} ({x['state'].lower()})"
         for x in ctx["documents"]
         if x["state"] != "VERIFIED"
+    ]
+    newer = [
+        x["doc_type"].replace("_", " ").lower()
+        + (
+            " renewal uploaded, waiting for its check"
+            if x["newer_upload"]["state"] == "PENDING"
+            else " newer upload was rejected"
+        )
+        for x in ctx["documents"]
+        if x["newer_upload"]
     ]
     ubos = [o["name"] for o in ctx["owners"] if o["is_ubo"]]
     latest = ctx["snapshots"][-1]
@@ -402,7 +423,9 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
             + "); the credit officer should review them before deciding"
         )
     if gaps:
-        risks.append("documents not yet verified: " + ", ".join(gaps))
+        risks.append("documents not in order: " + ", ".join(gaps))
+    if newer:
+        risks.append("; ".join(newer))
     if latest["bounced_cheques"]:
         risks.append(f"{latest['bounced_cheques']} bounced cheque(s) in the latest month")
     if not risks:

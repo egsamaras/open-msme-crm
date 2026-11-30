@@ -938,6 +938,17 @@
             ],
             "title": "Expiry Date"
           },
+          "newer_upload": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewerUpload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Trade licence and CR certificate only: the newest pending or rejected upload added after the document in force"
+          },
           "state": {
             "enum": [
               "MISSING",
@@ -954,7 +965,8 @@
           "doc_type",
           "state",
           "document_id",
-          "expiry_date"
+          "expiry_date",
+          "newer_upload"
         ],
         "title": "ChecklistItem",
         "type": "object"
@@ -2077,6 +2089,30 @@
         ],
         "title": "MsmeTier",
         "type": "string"
+      },
+      "NewerUpload": {
+        "description": "A later upload of a type with a document in force that hasn't replaced it.",
+        "properties": {
+          "document_id": {
+            "format": "uuid",
+            "title": "Document Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "PENDING",
+              "REJECTED"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "document_id",
+          "state"
+        ],
+        "title": "NewerUpload",
+        "type": "object"
       },
       "OwnerOut": {
         "properties": {

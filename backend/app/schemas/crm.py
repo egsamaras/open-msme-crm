@@ -221,11 +221,22 @@ class DealOut(BaseModel):
 ChecklistState = Literal["MISSING", "EXPIRED", "PENDING", "VERIFIED", "REJECTED"]
 
 
+class NewerUpload(BaseModel):
+    """A later upload of a type with a document in force that hasn't replaced it."""
+
+    document_id: uuid.UUID
+    state: Literal["PENDING", "REJECTED"]
+
+
 class ChecklistItem(BaseModel):
     doc_type: DocumentType
     state: ChecklistState
     document_id: uuid.UUID | None
     expiry_date: date | None
+    newer_upload: NewerUpload | None = Field(
+        description="Trade licence and CR certificate only: the newest pending or rejected "
+        "upload added after the document in force",
+    )
 
 
 class CamSectionOut(BaseModel):
