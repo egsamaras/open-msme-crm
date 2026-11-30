@@ -1,11 +1,16 @@
 """Phase 2: account 360°, facilities, financials, documents, interactions, tasks, pipeline."""
 
+import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.seed import sid
+from app.models import Document
+from app.models.base import utcnow
+from app.models.enums import DocumentType, VerificationStatus
 from tests.conftest import login
 
 FALCON = sid("company", "falcon-steel")
@@ -134,6 +139,45 @@ async def test_deal_detail_has_document_checklist(client: AsyncClient) -> None:
     assert states["FINANCIAL_STATEMENT"] == "MISSING"
     assert detail["checklist_complete"] is False
     assert "APPROVAL" not in detail["allowed_stages"]
+
+
+async def test_checklist_shows_the_licence_in_force_and_notes_a_newer_upload(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """A renewal waiting for its check, and a rejected certificate, don't hide what's in force."""
+    await login(client, "rm@demo.local")
+    deal = await _deal_in(client, "DOC_COLLECTION")
+    company_id = uuid.UUID(str(deal["company_id"]))
+    renewal = Document(
+        company_id=company_id,
+        doc_type=DocumentType.TRADE_LICENSE,
+        file_name="renewal.txt",
+        expiry_date=utcnow().date() + timedelta(days=900),
+    )
+    rejected = Document(
+        company_id=company_id,
+        doc_type=DocumentType.CR_CERTIFICATE,
+        file_name="cr.txt",
+        verification_status=VerificationStatus.REJECTED,
+    )
+    session.add_all([renewal, rejected])
+    await session.commit()
+    try:
+        detail = (await client.get(f"/api/deals/{deal['id']}")).json()
+        rows = {i["doc_type"]: i for i in detail["checklist"]}
+        licence, certificate = rows["TRADE_LICENSE"], rows["CR_CERTIFICATE"]
+        assert licence["state"] == "VERIFIED" and licence["document_id"] != str(renewal.id)
+        assert licence["newer_upload"] == {"document_id": str(renewal.id), "state": "PENDING"}
+        assert certificate["state"] == "VERIFIED"
+        assert certificate["newer_upload"] == {
+            "document_id": str(rejected.id),
+            "state": "REJECTED",
+        }
+        assert rows["UBO_DECLARATION"]["newer_upload"] is None
+    finally:
+        await session.delete(renewal)
+        await session.delete(rejected)
+        await session.commit()
 
 
 async def test_rm_moves_deal_and_probability_follows(client: AsyncClient) -> None:

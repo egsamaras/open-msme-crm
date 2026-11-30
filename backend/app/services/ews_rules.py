@@ -143,6 +143,13 @@ def documents_in_force(documents: Iterable[Document]) -> dict[DocumentType, tupl
     return in_force
 
 
+def renewal_complete(documents: Iterable[Document], today: date, window_days: int) -> bool:
+    """Both the trade licence and the CR certificate have a document in force, and neither
+    expires within `window_days` (the DOC_EXPIRY threshold) of today, so neither would alert."""
+    in_force = documents_in_force(documents)
+    return all(t in in_force and (in_force[t][0] - today).days > window_days for t in EXPIRING_DOCS)
+
+
 def doc_expiries(inp: CompanyInputs, s: Settings, today: date) -> list[Finding]:
     """The trade licence or CR certificate in force (`documents_in_force`) expires within the
     threshold.

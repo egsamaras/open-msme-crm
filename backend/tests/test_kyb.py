@@ -1,8 +1,9 @@
 """Phase 4, graph 2: KYB document intake, untrusted text, compliance four-eyes."""
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -15,14 +16,17 @@ from app.db.seed import sid
 from app.models import (
     AgentRun,
     ApprovalItem,
+    AuditEvent,
     BeneficialOwner,
     Company,
     Document,
     EarlyWarningSignal,
     Task,
 )
+from app.models.base import utcnow
 from app.models.enums import DocumentType, EwsStatus, EwsTrigger, KybStatus, VerificationStatus
 from app.services import audit
+from app.services.ews_rules import renewal_complete
 from app.services.kyb import ExtractedFields, ExtractedOwner, reconcile, text_from_upload, validate
 from tests.conftest import login
 
@@ -33,6 +37,7 @@ SADAF = sid("company", "sadaf-build")
 NAKHEEL = sid("company", "nakheel-dates")
 PEARL = sid("company", "pearl-bay")  # licence expiring in 18 days
 PEARL_LICENCE = sid("doc", "pearl-bay", "licence")
+PEARL_CERT = sid("doc", "pearl-bay", "cr")
 TODAY = date(2026, 11, 23)
 
 
@@ -152,6 +157,34 @@ def test_a_licence_needs_a_readable_and_plausible_expiry_date() -> None:
     for expiry, kinds in [(date(2033, 2, 28), []), (date(2033, 3, 1), ["implausible_expiry"])]:
         found = _rec(DocumentType.TRADE_LICENSE, ExtractedFields(expiry_date=expiry), today=leap)
         assert [d["kind"] for d in found.discrepancies] == kinds
+
+
+def _held(
+    doc_type: DocumentType, days: int, state: VerificationStatus = VerificationStatus.VERIFIED
+) -> Any:
+    return SimpleNamespace(
+        id=uuid.uuid4(),
+        doc_type=doc_type,
+        expiry_date=TODAY + timedelta(days=days),
+        verification_status=state,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def test_a_renewal_is_complete_only_when_neither_document_in_force_would_alert() -> None:
+    window = 30
+    licence, cert = DocumentType.TRADE_LICENSE, DocumentType.CR_CERTIFICATE
+
+    def complete(*docs: Any) -> bool:
+        return renewal_complete(docs, TODAY, window)
+
+    assert complete(_held(licence, 400), _held(cert, 31))
+    assert not complete(_held(licence, 400), _held(cert, 30))  # 30 days left still alerts
+    assert not complete(_held(licence, 400), _held(cert, -5))  # already expired
+    assert not complete(_held(licence, 400))  # no certificate in force
+    assert not complete(_held(licence, 400), _held(cert, 400, VerificationStatus.PENDING))
+    # The licence in force is the one that expires last, so an old copy doesn't hold it back.
+    assert complete(_held(licence, 10), _held(licence, 400), _held(cert, 400))
 
 
 def test_uploads_are_checked_before_anyone_reads_them() -> None:
@@ -439,3 +472,126 @@ async def test_upload_permissions_and_bad_files(client: AsyncClient) -> None:
     seeded_pdf = sid("doc", "falcon-steel", "licence")  # seed placeholder with no text
     r = await client.post(f"/api/documents/{seeded_pdf}/check")
     assert r.status_code == 422 and "no text" in r.json()["detail"]
+
+
+# ---------- a verified renewal clears "Pending renewal" ----------
+
+
+RENEWAL_NAME = "pearl-renewal.txt"  # as stored, so a failed test can still find its upload
+
+
+async def _renew_pearl(client: AsyncClient, session: AsyncSession) -> dict[str, Any]:
+    """Upload a clean licence for Pearl Bay (pending renewal) expiring in 400 days; the check
+    verifies it without an approval."""
+    company = await session.get(Company, PEARL)
+    assert company is not None
+    expiry = utcnow().date() + timedelta(days=400)
+    await login(client, "rm@demo.local")
+    text = (
+        f"TRADE LICENCE\nLegal name: {company.legal_name}\nCR number: {company.cr_number}\n"
+        f"Expiry date: {expiry.isoformat()}\n"
+    )
+    r = await _upload(client, PEARL, "TRADE_LICENSE", text, RENEWAL_NAME)
+    assert r.status_code == 202, r.text
+    run = await _run(client, r.json()["id"])
+    assert run["status"] == "COMPLETED" and run["result"]["outcome"] == "verified"
+    return run
+
+
+async def _status_events(session: AsyncSession, document_id: str) -> list[AuditEvent]:
+    return list(
+        await session.scalars(
+            select(AuditEvent).where(
+                AuditEvent.action == "company.kyb_status",
+                AuditEvent.entity_id == str(PEARL),
+                AuditEvent.payload["document_id"].astext == document_id,
+            )
+        )
+    )
+
+
+async def _remove_renewal(session: AsyncSession, run: dict[str, Any] | None) -> None:
+    """Undo `_renew_pearl`, even when it failed before returning its run."""
+    if run is not None:
+        await _remove_check(session, run)
+        return
+    await session.execute(
+        delete(Document).where(Document.company_id == PEARL, Document.file_name == RENEWAL_NAME)
+    )
+    await session.commit()
+
+
+async def _set_pearl(session: AsyncSession, status: KybStatus) -> None:
+    company = await session.get(Company, PEARL)
+    assert company is not None
+    company.kyb_status = status
+    await session.commit()
+
+
+async def test_a_verified_renewal_clears_pending_renewal(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    run: dict[str, Any] | None = None
+    try:
+        company = await session.get(Company, PEARL)
+        assert company is not None and company.kyb_status == KybStatus.PENDING_RENEWAL
+        run = await _renew_pearl(client, session)
+        doc_id = run["result"]["document_id"]
+        marked = next(e for e in run["trace"] if e.get("name") == "mark_verified")
+        assert marked["output"] == {
+            "status": "VERIFIED",
+            "kyb_status": {"from": "PENDING_RENEWAL", "to": "VERIFIED"},
+        }
+        session.expire_all()
+        company = await session.get(Company, PEARL)
+        assert company is not None and company.kyb_status == KybStatus.VERIFIED
+        [event] = await _status_events(session, doc_id)
+        assert event.entity_type == "company" and event.actor_agent == "kyb_intake"
+        assert event.payload == {
+            "document_id": doc_id,
+            "from": "PENDING_RENEWAL",
+            "to": "VERIFIED",
+        }
+        assert (await audit.verify_chain(session)).ok
+    finally:
+        await session.rollback()
+        await _remove_renewal(session, run)
+        await _set_pearl(session, KybStatus.PENDING_RENEWAL)
+
+
+@pytest.mark.parametrize("case", ["certificate expiring", "no certificate in force", "flagged"])
+async def test_a_renewal_leaves_the_status_when_it_should(
+    client: AsyncClient, session: AsyncSession, case: str
+) -> None:
+    """The certificate still within the alert window, or with none in force, keeps "Pending
+    renewal"; a flag stays, because a renewal never clears one (the demo has no action that
+    clears a flag)."""
+    cert = await session.get(Document, PEARL_CERT)
+    assert cert is not None and cert.expiry_date is not None
+    saved = (cert.expiry_date, cert.verification_status)
+    run: dict[str, Any] | None = None
+    try:
+        expected = KybStatus.PENDING_RENEWAL
+        if case == "certificate expiring":
+            cert.expiry_date = utcnow().date() + timedelta(days=get_settings().ews_doc_expiry_days)
+        elif case == "no certificate in force":
+            cert.verification_status = VerificationStatus.PENDING
+        else:
+            expected = KybStatus.FLAGGED
+        await session.commit()
+        await _set_pearl(session, expected)
+        run = await _renew_pearl(client, session)
+        marked = next(e for e in run["trace"] if e.get("name") == "mark_verified")
+        assert marked["output"] == {"status": "VERIFIED"}
+        session.expire_all()
+        company = await session.get(Company, PEARL)
+        assert company is not None and company.kyb_status == expected
+        assert await _status_events(session, run["result"]["document_id"]) == []
+    finally:
+        await session.rollback()
+        await _remove_renewal(session, run)
+        cert = await session.get(Document, PEARL_CERT)
+        assert cert is not None
+        cert.expiry_date, cert.verification_status = saved
+        await session.commit()
+        await _set_pearl(session, KybStatus.PENDING_RENEWAL)

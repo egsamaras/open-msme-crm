@@ -168,8 +168,8 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
       status then next expiry. Next expiry looks at the trade licence and the CR certificate. For
       each, it takes the latest expiry date on a verified document; the list shows the earlier of
       the two. A verified renewal moves it; pending or rejected uploads and other documents don't
-      count. The briefing's expiry gaps and the `DOC_EXPIRY` early-warning rule (4.2) look at the
-      same documents.
+      count. The briefing's expiry gaps, the `DOC_EXPIRY` early-warning rule (4.2) and the deal
+      checklist (5) look at the same documents.
     - **In code.** Who may see an account is decided in `app/services/access.py`.
 
 ### 4.2 The four graphs
@@ -198,7 +198,8 @@ RMs and compliance may start it.
 total ≤ 100%, duplicates, plausible dates) → `reconcile_against_db` (CR number; licence/CR expiry;
 owners against the register, including UBO-threshold crossings; revenue/EBITDA within 10% of the
 annualised monthly snapshots) → then:
-- no discrepancies → `mark_verified` (the only write without a person: status and extracted fields);
+- no discrepancies → `mark_verified` (the only writes without a person: status and extracted
+  fields, and clearing `PENDING_RENEWAL`, below);
 - ownership differences only → `propose_kyb_update` → `await_kyb_update` → `apply_kyb_update`
   (`UPDATE_KYB_RECORD`: the register takes the declared percentages);
 - anything else → `propose_kyb_flag` → `await_kyb_flag` → `apply_kyb_flag` (`FLAG_KYB`: account
@@ -208,6 +209,11 @@ date in the past (`expired`), no readable expiry date (`missing_expiry`) and an 
 `KYB_MAX_VALIDITY_YEARS` (default 5) years from today (`implausible_expiry`) are discrepancies, so
 the document goes to compliance as a `FLAG_KYB` instead of being verified. Uploads accept `.txt`,
 `.json` and `.pdf` (text via `pypdf`), up to 1 MB.
+When `mark_verified` verifies a trade licence or CR certificate on an account whose `kyb_status`
+is `PENDING_RENEWAL`, and both types now have a document in force (4.1) that expires more than
+`EWS_DOC_EXPIRY_DAYS` (default 30) days from today, the status goes back to `VERIFIED`, with a
+`company.kyb_status` audit event naming the document and the old and new status. `FLAGGED` is never
+cleared this way (the demo has no action that clears a flag).
 
 **Graph 3 — Early-warning portfolio scan**
 `POST /api/agents/ews-scan` (button) and a CLI entry point for cron
@@ -268,7 +274,12 @@ them a credit-decision task; if the deal moved while the memo waited, it's left 
    facilities and utilisation, financials with charts, owners and documents, interactions, EWS
    history) and a slide-over co-pilot panel for briefings.
 3. **Pipeline** (`/deals`) — kanban and table views, deal drawer with document checklist and
-   "draft credit memo".
+   "draft credit memo". The checklist has a row per required document type. The trade licence and
+   CR certificate rows show the document in force (4.1), `EXPIRED` once its date has passed, and
+   note the newest pending or rejected upload added after it (`newer_upload`: "Renewal uploaded,
+   waiting for its check" or "A newer upload was rejected"). With none in force, and for the other
+   types, a row shows the newest upload whatever its status. The credit memo's document facts are
+   these rows.
 4. **Risk radar** (`/risk`) — EWS table by severity, the metric values that fired, resolution.
 5. **Approvals and audit** (`/approvals`, `/audit`) — proposed action with edit / approve / reject;
    an inspection drawer showing the run's node trace, tool inputs/outputs and cited records; audit log
