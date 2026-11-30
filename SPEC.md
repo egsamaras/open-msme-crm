@@ -221,9 +221,16 @@ cleared this way (the demo has no action that clears a flag).
 Parent graph: `scan_portfolio` (deterministic rules) → `create_ews_records` (idempotent: an
 unresolved signal with the same trigger and source records is refreshed, not duplicated) →
 `fan_out`, which creates **one child run per company with new signals**. Children run as their own
-threads after the parent finishes. Each child: `load_signals` → `analyse_root_cause` (writes the
-AI root-cause summary to the signals) → `draft_outreach` → **one approval per company**, chosen by
-severity:
+threads after the parent finishes. A refreshed signal that is `HIGH` or `CRITICAL`, still `OPEN`,
+and appears in no `ESCALATE_EWS` approval's `signal_ids` (whatever that approval's decision) is
+flagged for a review too, in the same child run as the company's new signals, so it reaches a credit
+officer once. That covers one a refresh raised from below `HIGH` (say a licence going from 18 days
+left to 7), and also one whose earlier review failed or never ran. One that is `INVESTIGATING` is
+already with credit, and a signal is never escalated twice. The result's `new_signals` still
+counts only new signals; `raised_to_high` counts the refreshed ones flagged this way,
+and each review lists its `raised_signal_ids`. Each child: `load_signals` → `analyse_root_cause`
+(writes the AI root-cause summary to the signals) → `draft_outreach` → **one approval per
+company**, chosen by severity:
 - any `HIGH` or `CRITICAL` signal → `ESCALATE_EWS` (four-eyes, credit officer): signals move to
   `INVESTIGATING`, the reviewing officer gets a credit-review task and the RM a call task;
 - otherwise → a simulated email to the primary contact (`SEND_EMAIL`), or a call task
@@ -244,7 +251,7 @@ Rules (all thresholds in settings):
   now in force, or nulls when none of that type is in force. Severity, status and the other
   metrics stay as they were, and the Risk radar says the document is no longer in force instead of
   giving its stale day count. If the cited document comes back into force, the next scan removes
-  the mark. Like a refresh, marking starts no review and isn't audited.
+  the mark. Marking starts no review and isn't audited.
 - any facility covenant failing on the latest snapshot → `COVENANT_BREACH` (`HIGH`)
 The Risk radar (`GET /api/ews`, `PATCH /api/ews/{id}`) lists signals by severity and lets RMs and
 credit officers mark them investigating or resolved (resolving needs a note).
