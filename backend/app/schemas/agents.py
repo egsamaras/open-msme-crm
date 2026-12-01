@@ -1,10 +1,11 @@
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
 from app.models.enums import ActionType, AgentRunStatus, ApprovalStatus, OutboxStatus, Role
+from app.schemas.governance import FieldEdit
 
 
 class AgentRunSummary(BaseModel):
@@ -33,6 +34,24 @@ class AgentRunDetail(AgentRunSummary):
     result: dict[str, Any] | None
     cited_records: list[CitedRecord]
     approval_ids: list[uuid.UUID]
+
+
+class ModelFingerprint(BaseModel):
+    """Which model and prompt drafted a proposal: the run's latest LLM call."""
+
+    provider: str
+    model: str | None
+    prompt_id: str | None = Field(description="Null for a run traced before prompts were versioned")
+    prompt_version: str | None
+    prompt_hash: str | None = Field(description="SHA-256 of the system prompt")
+
+
+class GuardWarning(BaseModel):
+    """A non-blocking output guard finding on the run that drafted a proposal."""
+
+    guard: str = Field(description="number_grounding or extraction_grounding")
+    field: str = Field(description="Where in the model's output, e.g. summary or owners[0]")
+    reason: str
 
 
 class SuggestedReviewer(BaseModel):
@@ -74,6 +93,19 @@ class ApprovalOut(BaseModel):
         default=None, description="The simulated email an approved SEND_EMAIL saved"
     )
     run: AgentRunSummary
+    model_fingerprint: ModelFingerprint | None = Field(
+        default=None,
+        description="The model and prompt behind the run's latest LLM call; null if it made none",
+    )
+    guard_warnings: list[GuardWarning] = Field(
+        default_factory=list,
+        description="Output guard warnings from the run; approving needs acknowledge_warnings",
+    )
+    edits: list[FieldEdit] = Field(
+        default_factory=list,
+        description="What the reviewer changed (proposed vs edited payload, locked fields "
+        "excluded); empty unless edited_payload is set",
+    )
 
 
 class ApprovalCount(BaseModel):
@@ -87,6 +119,10 @@ class ResolveIn(BaseModel):
         default=None, description="Edited payload; if it differs from the proposal it's an edit"
     )
     note: str | None = Field(default=None, max_length=2000)
+    acknowledge_warnings: bool = Field(
+        default=False,
+        description="Required to approve (or edit and approve) an item with guard_warnings",
+    )
 
 
 class AuditEventOut(BaseModel):
@@ -111,3 +147,84 @@ class OutboxMessageOut(BaseModel):
     status: OutboxStatus
     created_at: datetime
     approval_item_id: uuid.UUID | None
+
+
+# ---------- agent register (model cards) ----------
+
+
+class GuardOut(BaseModel):
+    name: str = Field(description="citation_check, pseudonymisation or an app.agents.guards name")
+    blocking: bool = Field(description="True: a failure stops the run before a person sees it")
+    description: str
+
+
+class DataCategoryOut(BaseModel):
+    name: str = Field(description="Top-level key of the facts, e.g. company or signals")
+    fields: list[str] = Field(description="Allowlisted paths under it; empty means all of it")
+
+
+class LlmTaskOut(BaseModel):
+    task: str
+    purpose: str = Field(description="From the prompt file's front matter")
+    prompt_id: str
+    prompt_version: str
+    prompt_hash: str = Field(description="SHA-256 of the system prompt")
+    data_categories: list[DataCategoryOut] = Field(
+        description="What may reach the model, from the task's data policy allowlist"
+    )
+    pseudonymised: bool
+    people_masked: list[str] = Field(description="Field paths whose names become tokens")
+    not_pseudonymised_reason: str | None
+    guards: list[GuardOut]
+    mock_handler: bool = Field(description="Whether mock mode has an answer for this task")
+
+
+class ProposedActionOut(BaseModel):
+    action: ActionType
+    approval_roles: list[Role] = Field(description="Roles that may approve it (admin always may)")
+    four_eyes: bool = Field(description="The approver must not be the person who started the run")
+
+
+class AgentCardOut(BaseModel):
+    name: str = Field(description="Registered graph name, as in AgentRun.agent_name")
+    title: str
+    purpose: str
+    owner_role: Role
+    development_only: bool
+    development_only_reason: str | None
+    llm_tasks: list[LlmTaskOut]
+    data_categories: list[str] = Field(description="Every category any of its LLM tasks may send")
+    pseudonymised: bool | None = Field(
+        description="True if every LLM task is pseudonymised, False if any is not, null if it "
+        "calls no model"
+    )
+    proposes: list[ProposedActionOut]
+    writes_without_approval: list[str]
+    guards: list[str] = Field(description="Every guard applied to any of its LLM tasks")
+    limitations: list[str]
+    providers: list[str] = Field(description="LLM providers it runs with (LLM_PROVIDER values)")
+
+
+class AgentRegisterOut(BaseModel):
+    agents: list[AgentCardOut]
+
+
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
+
+
+class AgentControlIn(BaseModel):
+    agent_name: str | None = Field(
+        default=None, description="The agent to pause or resume; null for every agent"
+    )
+    reason: Reason = Field(description="Why, for the audit trail")
+
+
+class AgentControlOut(BaseModel):
+    """The latest pause or resume of one scope."""
+
+    agent_name: str | None = Field(description="Null for the global switch")
+    title: str
+    paused: bool
+    reason: str
+    changed_by_name: str | None
+    changed_at: datetime

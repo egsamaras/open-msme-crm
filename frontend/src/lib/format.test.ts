@@ -6,6 +6,7 @@ import {
   expiryLabel,
   formatDate,
   formatDayMonth,
+  formatDuration,
   formatMoney,
   formatMonth,
   formatPct,
@@ -60,5 +61,19 @@ describe('format', () => {
 
   it('title-cases enum values', () => {
     expect(titleCase('PENDING_RENEWAL')).toBe('Pending renewal')
+  })
+
+  it('shortens durations to the largest sensible unit', () => {
+    expect(formatDuration(null)).toBe('—')
+    expect(formatDuration(45)).toBe('45 s')
+    expect(formatDuration(720)).toBe('12 min')
+    expect(formatDuration(12_600)).toBe('3.5 h')
+    expect(formatDuration(172_800)).toBe('2.0 d')
+    // rounding never lands on the next unit's boundary in the smaller unit
+    expect(formatDuration(59.6)).toBe('1 min')
+    expect(formatDuration(3_570)).toBe('1.0 h')
+    expect(formatDuration(86_250)).toBe('1.0 d')
+    expect(formatDuration(3_540)).toBe('59 min')
+    expect(formatDuration(86_040)).toBe('23.9 h')
   })
 })

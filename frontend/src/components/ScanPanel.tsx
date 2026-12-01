@@ -1,11 +1,12 @@
 import { Radar } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { tourKey, useAgentRun, useRunStream } from '@/api/agents'
 import { useChildRuns, useStartScan } from '@/api/risk'
-import { useMe } from '@/auth'
+import { useMe, useStartBlocked } from '@/auth'
 import { TraceTimeline } from '@/components/InspectionDrawer'
+import { PausedNote } from '@/components/PausedNote'
 import { Badge, Card } from '@/components/ui'
 import { RUN_TONE } from '@/lib/agents'
 import { titleCase } from '@/lib/format'
@@ -15,6 +16,8 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient()
   const wholeBank = useMe().data?.role !== 'RM'
   const start = useStartScan()
+  const blocked = useStartBlocked('ews_scan')
+  const pausedId = useId()
   const [runId, setRunId] = useState<string | null>(null)
   const { events, status } = useRunStream(runId)
   const parentDone = status === 'COMPLETED'
@@ -49,7 +52,8 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
         </div>
         <button
           type="button"
-          disabled={start.isPending || stillRunning}
+          disabled={start.isPending || stillRunning || blocked !== null}
+          aria-describedby={blocked ? pausedId : undefined}
           onClick={() =>
             start.mutate(undefined, {
               onSuccess: (run) => {
@@ -64,6 +68,7 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
           {stillRunning && runId ? 'Scanning…' : 'Run portfolio scan'}
         </button>
       </div>
+      <PausedNote id={pausedId} reason={blocked} className="mt-2" />
       {start.isError && <p role="alert" className="mt-3 text-sm text-rose-700">{start.error.message}</p>}
       {runId && (
         <div className="mt-4 space-y-3" aria-live="polite">

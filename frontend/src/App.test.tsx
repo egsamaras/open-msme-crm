@@ -11,7 +11,9 @@ function json(status: number, body: unknown) {
 const RM = { id: 'u1', email: 'rm@demo.local', full_name: 'Layla Rahman', role: 'RM', branch: null }
 const RM2 = { id: 'u2', email: 'rm2@demo.local', full_name: 'Yusuf Darwish', role: 'RM', branch: null }
 const CREDIT = { id: 'u3', email: 'credit@demo.local', full_name: 'Omar Faris', role: 'CREDIT_OFFICER', branch: null }
-const DEV_INFO = { environment: 'development', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD' }
+/** The kill switch is off: no agent paused. */
+const RUNNING = { paused: [], blocked: {} }
+const DEV_INFO = { environment: 'development', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD', agents: RUNNING }
 
 /** A pending escalation; the RM can't review it (four-eyes), the credit officer can. */
 function escalation(reviewer: 'rm' | 'credit') {
@@ -66,7 +68,7 @@ describe('App', () => {
     let signedIn = false
     renderApp({
       'GET /api/auth/session': () => json(200, { user: signedIn ? RM : null }),
-      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD' }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
       'POST /api/auth/login': () => { signedIn = true; return json(200, RM) },
       'GET /api/accounts': () => json(200, [ACCOUNT]),
     })
@@ -78,6 +80,43 @@ describe('App', () => {
     expect(await screen.findByText('Across 1 GCC market')).toBeInTheDocument()
     // Compliance-only navigation is hidden for an RM.
     expect(screen.queryByRole('link', { name: /audit trail/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Governance' })).not.toBeInTheDocument()
+  })
+
+  it.each([RM, CREDIT])('hides the governance page from $role', async (me) => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: me }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    expect(await screen.findByRole('link', { name: 'Agent register' })).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Governance' })).not.toBeInTheDocument()
+  })
+
+  it.each([{ ...RM, id: 'u4', role: 'COMPLIANCE' }, { ...RM, id: 'u5', role: 'ADMIN' }])('links $role to the governance page', async (me) => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: me }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'GET /api/governance/metrics': () => json(500, { detail: 'Metrics are down' }),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('link', { name: 'Governance' }))
+    expect(await screen.findByRole('heading', { name: 'Governance', level: 1 })).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Metrics are down')
+  })
+
+  it.each([RM, CREDIT, { ...RM, id: 'u4', role: 'COMPLIANCE' }])('links every role ($role) to the agent register', async (me) => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: me }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'GET /api/agents/register': () => json(200, { agents: [] }),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('link', { name: 'Agent register' }))
+    expect(await screen.findByRole('heading', { name: 'Agent register', level: 1 })).toBeInTheDocument()
+    expect(await screen.findByText('No agents registered')).toBeInTheDocument()
   })
 
   it('shows none of the previous persona\'s rows after "View as" switches', async () => {
@@ -85,7 +124,7 @@ describe('App', () => {
     window.history.replaceState(null, '', '/accounts')
     renderApp({
       'GET /api/auth/session': () => json(200, { user: who }),
-      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD' }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD', agents: RUNNING }),
       'GET /api/auth/personas': () => json(200, [RM, RM2]),
       'POST /api/auth/dev-switch': () => { who = RM2; return json(200, RM2) },
       // Yusuf's list never arrives, so any row on screen after the switch is left over from Layla.
@@ -106,7 +145,7 @@ describe('App', () => {
     window.history.replaceState(null, '', '/risk')
     renderApp({
       'GET /api/auth/session': () => json(200, { user: who }),
-      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD' }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD', agents: RUNNING }),
       'GET /api/auth/personas': () => json(200, [RM, RM2]),
       'POST /api/auth/dev-switch': () => { who = RM2; return json(200, RM2) },
       'GET /api/ews': () => json(200, []),
@@ -132,7 +171,7 @@ describe('App', () => {
   it('shows a wrong-password message', async () => {
     renderApp({
       'GET /api/auth/session': () => json(200, { user: null }),
-      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD' }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
       'POST /api/auth/login': () => json(401, { detail: 'Wrong email or password' }),
     })
     const user = userEvent.setup()
@@ -191,6 +230,164 @@ describe('App', () => {
     await vi.waitFor(() =>
       expect(screen.getAllByRole('status').some((s) => /1 alert moved to Investigating; call task created for Layla Rahman\./.test(s.textContent ?? ''))).toBe(true),
     )
+  })
+
+  it('shows a site-wide banner while agents are paused and keeps approving off for a paused agent', async () => {
+    window.history.replaceState(null, '', '/approvals')
+    const rejected = vi.fn()
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: CREDIT }),
+      'GET /api/info': () => json(200, {
+        ...DEV_INFO,
+        agents: {
+          paused: [{ agent_name: 'ews_review', title: 'Early-warning review', reason: 'Outreach wording under review.', paused_at: '2026-12-01T09:30:00Z' }],
+          blocked: { ews_review: 'Early-warning review is paused: Outreach wording under review' },
+        },
+      }),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals': () => json(200, [escalation('credit')]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 1, pending_total: 1 }),
+      'POST /api/approvals/a1/resolve': () => {
+        rejected()
+        return json(200, { ...escalation('credit'), status: 'REJECTED', reviewer_name: 'Omar Faris', review_note: 'Not now', resolved_at: '2026-12-01T10:00:00Z' })
+      },
+    })
+    const banner = await screen.findByRole('region', { name: 'Agents paused' })
+    expect(banner).toHaveTextContent('Early-warning review since')
+    expect(banner).toHaveTextContent('Outreach wording under review.')
+    expect(within(banner).getByRole('link', { name: 'Agent register' })).toHaveAttribute('href', '/agents')
+
+    const card = await screen.findByRole('article', { name: 'Escalate an early-warning alert: Dunes Freight' }, { timeout: 5000 })
+    const approve = within(card).getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    expect(approve).toHaveAccessibleDescription(
+      "Early-warning review is paused (Outreach wording under review), so this can't be approved yet. You can still reject it.",
+    )
+    const user = userEvent.setup()
+    await user.type(within(card).getByLabelText(/^Note \(/), 'Not now')
+    await user.click(within(card).getByRole('button', { name: 'Reject' }))
+    await vi.waitFor(() => expect(rejected).toHaveBeenCalledTimes(1))
+  })
+
+  it('names the global pause in the banner', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, {
+        ...DEV_INFO,
+        agents: { paused: [{ agent_name: null, title: 'All agents', reason: 'Incident 42', paused_at: '2026-12-01T09:30:00Z' }], blocked: { briefing: 'All agents are paused: Incident 42' } },
+      }),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    const banner = await screen.findByRole('region', { name: 'All agents are paused' })
+    expect(banner).toHaveTextContent('All agents since')
+    expect(banner).toHaveTextContent('Incident 42')
+  })
+
+  it('shows a pause without its reason when /api/info leaves it out', async () => {
+    window.history.replaceState(null, '', '/approvals')
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: CREDIT }),
+      'GET /api/info': () => json(200, {
+        ...DEV_INFO,
+        agents: {
+          paused: [{ agent_name: 'ews_review', title: 'Early-warning review', reason: null, paused_at: '2026-12-01T09:30:00Z' }],
+          blocked: { ews_review: 'Early-warning review is paused' },
+        },
+      }),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals': () => json(200, [escalation('credit')]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 1, pending_total: 1 }),
+    })
+    const banner = await screen.findByRole('region', { name: 'Agents paused' })
+    const item = within(banner).getByRole('listitem').textContent
+    expect(item).toMatch(/^Early-warning review since /)
+    expect(item).not.toMatch(/: |null/)
+    const card = await screen.findByRole('article', { name: 'Escalate an early-warning alert: Dunes Freight' }, { timeout: 5000 })
+    expect(within(card).getByRole('button', { name: 'Approve' })).toHaveAccessibleDescription(
+      "Early-warning review is paused, so this can't be approved yet. You can still reject it.",
+    )
+  })
+
+  it('refreshes the pause state when an approval is refused because the agent was just paused', async () => {
+    window.history.replaceState(null, '', '/approvals')
+    let paused = false
+    const pausedInfo = {
+      ...DEV_INFO,
+      agents: {
+        paused: [{ agent_name: 'ews_review', title: 'Early-warning review', reason: 'Outreach wording under review', paused_at: '2026-12-01T09:30:00Z' }],
+        blocked: { ews_review: 'Early-warning review is paused: Outreach wording under review' },
+      },
+    }
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: CREDIT }),
+      'GET /api/info': () => json(200, paused ? pausedInfo : DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals': () => json(200, [escalation('credit')]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 1, pending_total: 1 }),
+      'POST /api/approvals/a1/resolve': () => {
+        paused = true // an admin paused the review since this page read /api/info
+        return json(409, { detail: 'Agent paused. Early-warning review is paused: Outreach wording under review. You can reject it now, or approve it once the agent is resumed.' })
+      },
+    })
+    const card = await screen.findByRole('article', { name: 'Escalate an early-warning alert: Dunes Freight' }, { timeout: 5000 })
+    const approve = within(card).getByRole('button', { name: 'Approve' })
+    expect(approve).toBeEnabled()
+    await userEvent.setup().click(approve)
+    expect(await screen.findByRole('region', { name: 'Agents paused' })).toHaveTextContent('Outreach wording under review')
+    await vi.waitFor(() => expect(within(card).getByRole('button', { name: 'Approve' })).toBeDisabled())
+  })
+
+  it('clears the pause banner straight after a demo reset, which lifts every pause', async () => {
+    let reset = false
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, reset ? DEV_INFO : {
+        ...DEV_INFO,
+        agents: { paused: [{ agent_name: null, title: 'All agents', reason: 'Incident 42', paused_at: '2026-12-01T09:30:00Z' }], blocked: { briefing: 'All agents are paused: Incident 42' } },
+      }),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 0, pending_total: 0 }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'POST /api/dev/reset': () => { reset = true; return json(200, RM) },
+    })
+    const user = userEvent.setup()
+    expect(await screen.findByRole('region', { name: 'All agents are paused' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reset demo data' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Reset demo data?' })).getByRole('button', { name: 'Wipe and re-seed' }))
+    await vi.waitFor(() => expect(screen.queryByRole('region', { name: /paused/ })).not.toBeInTheDocument())
+  })
+
+  it('refetches /api/info on sign-in, so a signed-in user sees the pause reason', async () => {
+    let signedIn = false
+    const notice = { agent_name: null, title: 'All agents', paused_at: '2026-12-01T09:30:00Z' }
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: signedIn ? RM : null }),
+      'GET /api/info': () => json(200, {
+        ...DEV_INFO,
+        dev_persona_switch: false,
+        agents: { paused: [{ ...notice, reason: signedIn ? 'Incident 42' : null }], blocked: { briefing: signedIn ? 'All agents are paused: Incident 42' : 'All agents are paused' } },
+      }),
+      'POST /api/auth/login': () => { signedIn = true; return json(200, RM) },
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 0, pending_total: 0 }),
+    })
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Password'), 'demo1234')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('Good day, Layla')).toBeInTheDocument()
+    await vi.waitFor(() => expect(screen.getByRole('region', { name: 'All agents are paused' })).toHaveTextContent('Incident 42'))
+  })
+
+  it('shows no banner while every agent is running', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    expect(await screen.findByText('Good day, Layla')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /paused/ })).not.toBeInTheDocument()
   })
 
   it('resets the demo after confirming, then starts again at home', async () => {

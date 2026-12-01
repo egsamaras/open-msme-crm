@@ -13,15 +13,21 @@ from app.models.enums import Role
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 
 
-async def get_current_user(request: Request, session: SessionDep) -> User:
+async def get_optional_user(request: Request, session: SessionDep) -> User | None:
+    """The signed-in user, or None: for the public routes that tell signed-in users more."""
     token = request.cookies.get(get_settings().cookie_name)
     user_id = decode_access_token(token) if token else None
     user = await session.get(User, user_id) if user_id else None
-    if user is None or not user.is_active:
+    return user if user is not None and user.is_active else None
+
+
+async def get_current_user(user: Annotated[User | None, Depends(get_optional_user)]) -> User:
+    if user is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not signed in")
     return user
 
 
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 

@@ -28,6 +28,7 @@ from app.models.enums import ActionType, ApprovalStatus
 from app.services import audit
 
 APPROVED = (ApprovalStatus.APPROVED.value, ApprovalStatus.EDITED_AND_APPROVED.value)
+APPROVAL_ACTION = "approval_action"  # node metadata key set by add_approval_step
 
 
 class Proposal(TypedDict):
@@ -153,10 +154,21 @@ def add_approval_step(
     def route(state: dict[str, Any]) -> str:
         return f"apply_{name}" if state["approvals"][name]["decision"] in APPROVED else on_reject
 
-    builder.add_node(f"propose_{name}", propose_node)
+    # The action is kept on the node, so the agent register can read what a graph may propose.
+    builder.add_node(f"propose_{name}", propose_node, metadata={APPROVAL_ACTION: action.value})
     builder.add_node(f"await_{name}", await_node)
     builder.add_node(f"apply_{name}", apply_node)
     builder.add_edge(f"propose_{name}", f"await_{name}")
     builder.add_conditional_edges(f"await_{name}", route, [f"apply_{name}", on_reject])
     builder.add_edge(f"apply_{name}", then)
     return f"propose_{name}"
+
+
+def approval_actions(builder: Any) -> set[ActionType]:
+    """The actions a built (not yet compiled) graph's approval steps can propose, read from the
+    metadata `add_approval_step` puts on each propose node."""
+    return {
+        ActionType(spec.metadata[APPROVAL_ACTION])
+        for spec in builder.nodes.values()
+        if spec.metadata and APPROVAL_ACTION in spec.metadata
+    }

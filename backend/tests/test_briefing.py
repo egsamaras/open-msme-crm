@@ -15,7 +15,7 @@ from app.agents.graphs import briefing
 from app.db.seed import sid
 from app.models import ApprovalItem, AuditEvent
 from app.models.enums import DocumentType, VerificationStatus
-from tests.conftest import login
+from tests.conftest import assert_guards_passed, login
 
 PEARL = sid("company", "pearl-bay")  # licence expiring in under 30 days
 DUNES = sid("company", "dunes-logistics")  # holds an LC line, no FX line
@@ -200,6 +200,7 @@ async def test_briefing_runs_read_only_to_completion(
     assert any(g.startswith("The trade licence expires in") for g in gaps)
     assert len(result["briefing"]["talking_points"]) >= 2
     assert {c["kind"] for c in run["cited_records"]} >= {"Account", "Facility", "Document"}
+    assert_guards_passed(run, "pseudonymisation", "number_grounding")
 
     # Read-only: no proposals, and the only audit event is the start.
     n = await session.scalar(

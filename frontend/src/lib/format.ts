@@ -41,6 +41,11 @@ export function formatDate(iso: string | null | undefined): string {
   return formatWith(iso, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
+/** A timestamp with its local time of day, e.g. "1 Dec 2026, 14:05". */
+export function formatDateTime(iso: string): string {
+  return formatWith(iso, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+}
+
 /** Calendar days from today (local) to a date-only value; negative once it has passed. */
 export function daysUntil(iso: string, today: Date = new Date()): number {
   const start = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())
@@ -120,4 +125,14 @@ export function formatMonth(iso: string): string {
 
 export function formatDayMonth(iso: string): string {
   return formatWith(iso, { day: 'numeric', month: 'short' })
+}
+
+/** A duration in seconds, short: "45 s", "12 min", "3.5 h", "2.0 d"; "—" for none. */
+export function formatDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) return '—'
+  // Round first, then pick the unit, so 59.6 s reads "1 min" (not "60 s") and 23.96 h "1.0 d".
+  if (Math.round(seconds) < 60) return `${Math.round(seconds)} s`
+  if (Math.round(seconds / 60) < 60) return `${Math.round(seconds / 60)} min`
+  if (Number((seconds / 3600).toFixed(1)) < 24) return `${(seconds / 3600).toFixed(1)} h`
+  return `${(seconds / 86_400).toFixed(1)} d`
 }

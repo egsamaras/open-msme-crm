@@ -15,12 +15,16 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.agents import minimise, prompts
+from app.agents.cards import AgentCard
 from app.agents.context import current
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
 from app.db.session import get_sessionmaker
 from app.models import (
+    BeneficialOwner,
     Company,
+    Contact,
     Deal,
     Document,
     EarlyWarningSignal,
@@ -28,6 +32,7 @@ from app.models import (
     FacilityUtilization,
     FinancialSnapshot,
     Interaction,
+    User,
 )
 from app.models.base import utcnow
 from app.models.enums import (
@@ -37,6 +42,7 @@ from app.models.enums import (
     EwsStatus,
     PeriodType,
     Product,
+    Role,
     Severity,
     VerificationStatus,
 )
@@ -53,6 +59,32 @@ HIGH_UTILIZATION_DAYS = 56  # 8 weekly points
 SEASONAL_SPREAD_PCT = Decimal(15)
 DSCR_COMFORT = Decimal("1.25")
 DOC_HORIZON_DAYS = 60
+
+# What the briefing may see (app/agents/minimise.py). The weekly utilisation series and file names
+# stay out: the computed metrics already carry what the series shows. `people` (the account's
+# contacts, beneficial owners and RM) is never sent; it lists the names to mask wherever they turn
+# up in free text, such as an interaction summary or a root-cause note.
+minimise.register(
+    minimise.DataPolicy(
+        task=TASK,
+        fields=(
+            "today",
+            "company",
+            *(f"facilities[].{k}" for k in ("id", "product", "limit", "utilized")),
+            "snapshots",
+            *(
+                f"documents[].{k}"
+                for k in ("id", "doc_type", "expiry_date", "verification_status", "in_force")
+            ),
+            "open_signals",
+            "recent_interactions",
+            "open_deals",
+            "computed",
+        ),
+        people=("people.relationship_manager", "people.contacts[]", "people.owners[]"),
+        verbatim=("company.name",),
+    )
+)
 
 
 class State(TypedDict, total=False):
@@ -151,6 +183,15 @@ async def fetch_account_context(state: State) -> State:
                 )
             )
         )
+        contacts = list(
+            await session.scalars(select(Contact.full_name).where(Contact.company_id == cid))
+        )
+        owners = list(
+            await session.scalars(
+                select(BeneficialOwner.full_name).where(BeneficialOwner.company_id == cid)
+            )
+        )
+        rm = await session.get(User, company.rm_id) if company.rm_id else None
     by_fac: dict[uuid.UUID, list[dict[str, Any]]] = {}
     for u in util:
         by_fac.setdefault(u.facility_id, []).append(
@@ -215,6 +256,11 @@ async def fetch_account_context(state: State) -> State:
             {"id": str(d.id), "title": d.title, "stage": d.stage.value, "product": d.product.value}
             for d in deals
         ],
+        "people": {
+            "relationship_manager": rm.full_name if rm else None,
+            "contacts": contacts,
+            "owners": owners,
+        },
     }
     ctx.tool(
         "fetch_account_context",
@@ -383,15 +429,9 @@ async def synthesize_briefing(state: State) -> State:
     context = {**facts, "computed": metrics}
     out = await ctx.generate(
         task=TASK,
-        system=(
-            "You prepare a bank relationship manager for a client meeting. Write a one-line "
-            "headline, 3-5 talking points, the open document or compliance gaps, and pitches ONLY "
-            "for the products in `computed.product_candidates`, tied to the reason given. Use only "
-            "the figures provided; never compute new ones. Cite the record ids you relied on."
-        ),
-        prompt=f"Account facts and computed metrics (JSON): {context}",
+        render=lambda f: f"Account facts and computed metrics (JSON): {prompts.to_json(f)}",
         schema=Briefing,
-        context=context,
+        facts=context,
         allowed_sources=_allowed(facts),
     )
     allowed_products = {c["product"] for c in metrics["product_candidates"]}
@@ -406,7 +446,28 @@ async def synthesize_briefing(state: State) -> State:
     return {"result": {"company_id": state["company_id"], "metrics": metrics, "briefing": briefing}}
 
 
-@register_graph(AGENT)
+CARD = AgentCard(
+    title="Pre-meeting briefing",
+    purpose=(
+        "Prepares a relationship manager for a client meeting: account health, talking points, "
+        "open gaps and up to two product ideas. Fixed rules set the health status and choose "
+        "which products to suggest; the model only writes them up."
+    ),
+    owner_role=Role.RM,
+    llm_tasks=(TASK,),
+    limitations=(
+        "Read-only: it proposes nothing, so nobody approves the briefing before the RM reads it. "
+        "A number_grounding warning stays in the run's trace, with no approval card to "
+        "acknowledge it on.",
+        "A pitch for a product the rules did not choose is dropped, but the wording of the "
+        "headline, talking points and gaps is the model's.",
+        "Product ideas come from a fixed rule table (utilisation, seasonality, DSCR), not from "
+        "a model of the client's needs or of suitability.",
+    ),
+)
+
+
+@register_graph(AGENT, card=CARD)
 def build() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(State)
     g.add_node("fetch_account_context", fetch_account_context)

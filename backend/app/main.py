@@ -1,8 +1,9 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 
 from app.agents import graphs  # noqa: F401  (importing registers the agent graphs)
@@ -16,16 +17,23 @@ from app.api.routes import (
     dev,
     documents,
     ews,
+    governance,
     system,
     tasks,
 )
 from app.core.config import get_settings
 from app.db.session import dispose_engine
+from app.services.agent_controls import AgentPaused
 
 
 def _operation_id(route: APIRoute) -> str:
     # Stable, readable names in the generated TypeScript client.
     return route.name
+
+
+async def agent_paused(_: Request, exc: Exception) -> JSONResponse:
+    """The kill switch, raised by `runtime.create_run` from any route that starts an agent."""
+    return JSONResponse({"detail": str(exc)}, status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
 
 @asynccontextmanager
@@ -53,7 +61,20 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for module in (system, auth, accounts, deals, documents, tasks, agents, copilot, ews, dev):
+    app.add_exception_handler(AgentPaused, agent_paused)
+    for module in (
+        system,
+        auth,
+        accounts,
+        deals,
+        documents,
+        tasks,
+        agents,
+        copilot,
+        ews,
+        governance,
+        dev,
+    ):
         app.include_router(module.router)
     return app
 

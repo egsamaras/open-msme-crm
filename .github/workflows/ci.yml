@@ -31,6 +31,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app
+      # docs/AGENT_REGISTER.md is generated from the agent cards; fail if it was not regenerated.
+      - run: uv run python -m app.agents.register_doc --check
       - run: uv run pytest -q --cov=app.services.financial_math --cov-report=term-missing --cov-fail-under=100
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://crm:crm@localhost:5432/crm_test

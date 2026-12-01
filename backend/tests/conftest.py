@@ -12,6 +12,7 @@ os.environ["MOCK_LLM_LATENCY_MS"] = "0"  # never pace tests, whatever .env says
 
 import asyncio  # noqa: E402
 from collections.abc import AsyncIterator  # noqa: E402
+from typing import Any  # noqa: E402
 
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402
@@ -69,3 +70,11 @@ async def client() -> AsyncIterator[AsyncClient]:
 async def login(client: AsyncClient, email: str, password: str = "demo1234") -> None:
     r = await client.post("/api/auth/login", json={"email": email, "password": password})
     assert r.status_code == 200, r.text
+
+
+def assert_guards_passed(run: dict[str, Any], *guards: str) -> None:
+    """The run's LLM outputs went through exactly these output guards, and every one passed (so a
+    mock answer never raises a guard warning)."""
+    events = [e for e in run["trace"] if e["type"] == "guard"]
+    assert {e["guard"] for e in events} == set(guards), events
+    assert [e for e in events if not e["passed"]] == []

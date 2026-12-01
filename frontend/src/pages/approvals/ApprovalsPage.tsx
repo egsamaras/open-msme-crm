@@ -1,26 +1,20 @@
-import { Eye, Mail, ShieldCheck, UserRoundCheck, Users } from 'lucide-react'
+import { Bot, Eye, Mail, ShieldAlert, ShieldCheck, UserRoundCheck, Users } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router'
-import { useApprovals, useResolveApproval, type Approval } from '@/api/agents'
-import { useSwitchPersona } from '@/auth'
+import { useApprovals, useResolveApproval, type Approval, type FieldEdit } from '@/api/agents'
+
+type GuardWarning = NonNullable<Approval['guard_warnings']>[number]
+import { useApprovalPaused, useSwitchPersona } from '@/auth'
 import { CamRatios } from '@/components/CamView'
 import { gradeTone, type Cam, type CamSection } from '@/lib/cam'
 import { InspectionDrawer } from '@/components/InspectionDrawer'
-import { RUN_TONE } from '@/lib/agents'
+import { PausedNote } from '@/components/PausedNote'
+import { ACTION_LABEL, RUN_TONE, shortHash } from '@/lib/agents'
 import { Tabs } from '@/components/Tabs'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
-import { formatDate, ROLE_LABEL, titleCase } from '@/lib/format'
+import { countOf, formatDate, ROLE_LABEL, titleCase } from '@/lib/format'
 
 type Payload = Record<string, unknown>
-
-const ACTION_LABEL: Record<string, string> = {
-  CREATE_TASK: 'Create a task',
-  SEND_EMAIL: 'Send an email (simulated)',
-  ESCALATE_EWS: 'Escalate an early-warning alert',
-  SUBMIT_CAM: 'Submit a credit memo',
-  FLAG_KYB: 'Flag a KYB issue',
-  UPDATE_KYB_RECORD: 'Update a KYB record',
-}
 
 const STATUS_TONE = { PENDING: 'warn', APPROVED: 'good', EDITED_AND_APPROVED: 'good', REJECTED: 'bad' } as const
 
@@ -160,6 +154,62 @@ function CamEditor({ value, onChange, disabled }: { value: Payload; onChange: (v
   )
 }
 
+const shown = (value: unknown) =>
+  value === null || value === undefined ? '(empty)' : typeof value === 'string' ? value : JSON.stringify(value)
+
+/** Proposed vs approved, field by field. The server computes the diff (locked fields excluded). */
+function ReviewerChanges({ edits }: { edits: FieldEdit[] }) {
+  const id = useId()
+  return (
+    <section aria-labelledby={id} className="rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2 text-sm">
+      <h3 id={id} className="text-xs font-medium uppercase tracking-wide text-amber-800">What the reviewer changed</h3>
+      <ul className="mt-1.5 space-y-2">
+        {edits.map((e) => (
+          <li key={e.path} aria-label={`Changed ${e.path}`}>
+            <code className="text-xs font-semibold">{e.path}</code>
+            <div className="mt-1 grid gap-1 sm:grid-cols-2">
+              <p className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-rose-50 px-2 py-1 text-rose-900">
+                <span className="sr-only">Proposed: </span>
+                <del className="no-underline">{shown(e.before)}</del>
+              </p>
+              <p className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-emerald-50 px-2 py-1 text-emerald-900">
+                <span className="sr-only">Approved: </span>
+                <ins className="no-underline">{shown(e.after)}</ins>
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+/** "Drafted by mock · ews_review.draft v3 · a1b2c3d": the model and prompt behind the proposal. */
+function fingerprintLine(fp: NonNullable<Approval['model_fingerprint']>): string {
+  const model = fp.model && fp.model !== fp.provider ? `${fp.provider} (${fp.model})` : fp.provider
+  const prompt = fp.prompt_id ? [`${fp.prompt_id} v${fp.prompt_version ?? '?'}`, shortHash(fp.prompt_hash)] : []
+  return ['Drafted by ' + model, ...prompt].filter(Boolean).join(' · ')
+}
+
+/** Non-blocking output guard findings: the reviewer reads these before approving. */
+function GuardWarnings({ warnings }: { warnings: GuardWarning[] }) {
+  const id = useId()
+  return (
+    <section aria-labelledby={id} className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-950">
+      <h3 id={id} className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-amber-800">
+        <ShieldAlert className="size-3.5" aria-hidden /> Guard warnings ({warnings.length})
+      </h3>
+      <ul className="mt-1 list-disc space-y-0.5 pl-5">
+        {warnings.map((w, i) => (
+          <li key={`${w.guard}-${w.field}-${i}`}>
+            <code className="text-xs font-semibold">{w.field}</code>: {w.reason} <span className="text-xs text-amber-800">({w.guard})</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 const heading = (item: Approval) => ACTION_LABEL[item.action_type] ?? titleCase(item.action_type)
 
 /** Where an approved email's simulated copy is shown: the account's Interactions tab. */
@@ -215,10 +265,16 @@ function ReviewAsButton({ item }: { item: Approval }) {
 
 function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspect: () => void; onResolved: (item: Approval) => void }) {
   const resolve = useResolveApproval(item.id, onResolved)
+  const paused = useApprovalPaused(item.run.agent_name)
+  const pausedId = useId()
+  const ackId = useId()
   const current = (item.edited_payload ?? item.proposed_payload) as Payload
   const [draft, setDraft] = useState<Payload>(current)
   const [note, setNote] = useState('')
   const [rejecting, setRejecting] = useState(false)
+  const [acknowledged, setAcknowledged] = useState(false)
+  const warnings = item.guard_warnings ?? []
+  const needsAck = warnings.length > 0 && !acknowledged
   const pending = item.status === 'PENDING'
   const editable = pending && item.can_review
   const fields = EDITABLE[item.action_type] ?? []
@@ -226,7 +282,7 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
 
   function approve(e: FormEvent) {
     e.preventDefault()
-    resolve.mutate({ decision: 'APPROVE', payload: edited ? draft : null, note: note || null })
+    resolve.mutate({ decision: 'APPROVE', payload: edited ? draft : null, note: note || null, acknowledge_warnings: warnings.length > 0 && acknowledged })
   }
 
   return (
@@ -241,6 +297,12 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
             ) : 'No account'}{' '}
             · proposed {formatDate(item.created_at)} by an agent for {item.initiator_name ?? 'system'}
           </p>
+          {item.model_fingerprint && (
+            <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
+              <Bot className="size-3.5 text-violet-600" aria-hidden />
+              <span title={item.model_fingerprint.prompt_hash ? `Prompt SHA-256 ${item.model_fingerprint.prompt_hash}` : undefined}>{fingerprintLine(item.model_fingerprint)}</span>
+            </p>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {item.four_eyes && <Badge tone="info"><Users className="size-3" aria-hidden /> Four-eyes</Badge>}
@@ -256,6 +318,7 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
       )}
 
       <form onSubmit={approve} className="mt-4 space-y-3">
+        {warnings.length > 0 && <GuardWarnings warnings={warnings} />}
         {Array.isArray(item.proposed_payload.discrepancies) && (
           <Discrepancies items={item.proposed_payload.discrepancies as { kind: string; detail: string }[]} />
         )}
@@ -268,6 +331,8 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
         ) : (
           <pre className="overflow-auto rounded-md bg-slate-50 p-2 text-xs">{JSON.stringify(current, null, 2)}</pre>
         )}
+
+        {!pending && item.edits && item.edits.length > 0 && <ReviewerChanges edits={item.edits} />}
 
         {!pending && (
           <div className="space-y-1 text-sm text-slate-600">
@@ -297,8 +362,20 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
               <input id={`note-${item.id}`} value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} className="mt-1 w-full rounded-lg border border-slate-300 px-2 py-1.5 text-sm" />
             </div>
             {resolve.isError && <p role="alert" className="text-sm text-rose-700">{resolve.error.message}</p>}
+            {warnings.length > 0 && (
+              <div className="rounded-lg border border-amber-200 px-3 py-2 text-sm">
+                <label className="flex items-center gap-2 font-medium">
+                  <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} aria-describedby={ackId} />
+                  I have reviewed these warnings
+                </label>
+                <p id={ackId} className="mt-0.5 text-xs text-slate-500">
+                  Approving needs this: read the {countOf(warnings.length, 'guard warning')} above first.
+                </p>
+              </div>
+            )}
+            <PausedNote id={pausedId} reason={paused} />
             <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={resolve.isPending} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60">
+              <button type="submit" disabled={resolve.isPending || paused !== null || needsAck} aria-describedby={[paused ? pausedId : '', needsAck ? ackId : ''].filter(Boolean).join(' ') || undefined} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60">
                 {edited ? 'Approve with my edits' : 'Approve'}
               </button>
               <button
@@ -306,7 +383,7 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
                 disabled={resolve.isPending}
                 onClick={() => {
                   if (!note.trim()) { setRejecting(true); document.getElementById(`note-${item.id}`)?.focus(); return }
-                  resolve.mutate({ decision: 'REJECT', note })
+                  resolve.mutate({ decision: 'REJECT', note, acknowledge_warnings: false })
                 }}
                 className="rounded-lg border border-rose-300 px-4 py-2 text-sm font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-60"
               >

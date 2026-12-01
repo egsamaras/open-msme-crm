@@ -1,10 +1,11 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type APIRequestContext, type Page } from '@playwright/test'
 
 export const PERSONA = {
   rm: 'Relationship manager — Layla Rahman',
   rm2: 'Relationship manager — Yusuf Darwish',
   credit: 'Credit officer — Omar Faris',
   compliance: 'Compliance officer — Noura Saleh',
+  admin: 'Admin — Demo Admin',
 } as const
 
 /** Sign in through the login form (synthetic seed users, development password). */
@@ -37,4 +38,13 @@ export async function goTo(page: Page, section: string) {
 /** An approval card on the Approvals page, by action heading and account. */
 export function approvalCard(page: Page, action: string, company: string) {
   return page.getByRole('article', { name: `${action}: ${company}` })
+}
+
+/** Lift every pause through the API (as the admin), so a failed spec never leaves later ones paused. */
+export async function liftPauses(request: APIRequestContext) {
+  await request.post('/api/auth/login', { data: { email: 'admin@demo.local', password: 'demo1234' } })
+  const info = (await (await request.get('/api/info')).json()) as { agents: { paused: { agent_name: string | null }[] } }
+  for (const p of info.agents.paused) {
+    await request.post('/api/agents/controls/resume', { data: { agent_name: p.agent_name, reason: 'e2e clean-up' } })
+  }
 }

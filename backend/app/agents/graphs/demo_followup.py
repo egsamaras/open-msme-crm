@@ -13,17 +13,34 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.agents import minimise, prompts
+from app.agents.cards import AgentCard
 from app.agents.context import current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
 from app.db.session import get_sessionmaker
 from app.models import Company, Facility, FinancialSnapshot
-from app.models.enums import PRODUCT_LABEL, ActionType, PeriodType, Product
+from app.models.enums import PRODUCT_LABEL, ActionType, PeriodType, Product, Role
 from app.services import financial_math as fm
 
 AGENT = "demo_followup"
 TASK = "demo_followup.draft"
+
+minimise.register(
+    minimise.DataPolicy(
+        task=TASK,
+        fields=(
+            "company.id",
+            "company.name",
+            "facilities[].id",
+            "facilities[].product",
+            "facilities[].utilization_pct",
+            "latest_snapshot",
+        ),
+        not_pseudonymised="the facts hold no person names: company, facilities and one snapshot",
+    )
+)
 
 
 class State(TypedDict, total=False):
@@ -92,14 +109,9 @@ async def draft_followup(state: State) -> State:
         allowed.add(uuid.UUID(facts["latest_snapshot"]["id"]))
     draft = await ctx.generate(
         task=TASK,
-        system=(
-            "You are an assistant to a bank relationship manager. Propose ONE concrete follow-up "
-            "task. Use only the facts given; never compute new numbers. Cite the ids of the "
-            "records you relied on in source_record_ids."
-        ),
-        prompt=f"Account facts (JSON): {facts}",
+        render=lambda f: f"Account facts (JSON): {prompts.to_json(f)}",
         schema=FollowUpDraft,
-        context=facts,
+        facts=facts,
         allowed_sources=allowed,
     )
     return {"draft": draft.model_dump(mode="json")}
@@ -140,7 +152,27 @@ def _mock_draft(facts: dict[str, Any]) -> FollowUpDraft:
     )
 
 
-@register_graph(AGENT)
+CARD = AgentCard(
+    title="Follow-up suggester (demo)",
+    purpose=(
+        "Proposes one follow-up task for an account, to exercise the whole agent machinery "
+        "(context fetch, cited draft, approval, apply) end to end."
+    ),
+    owner_role=Role.RM,
+    llm_tasks=(TASK,),
+    proposes=(ActionType.CREATE_TASK,),
+    limitations=(
+        "A demonstration: its suggestion looks only at the busiest facility and one financial "
+        "snapshot.",
+    ),
+    development_only=(
+        "Started only from POST /api/dev/agents/demo-followup/{company_id}, which answers 404 "
+        "unless ENVIRONMENT=development; it is not part of the product."
+    ),
+)
+
+
+@register_graph(AGENT, card=CARD)
 def build() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(State)
     g.add_node("fetch_context", fetch_context)

@@ -1,14 +1,15 @@
 import { FileText } from 'lucide-react'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { Link } from 'react-router'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useRunStream } from '@/api/agents'
 import { api, unwrap } from '@/api/client'
 import type { DealDetail } from '@/api/queries'
-import { useMe } from '@/auth'
+import { useMe, useStartBlocked } from '@/auth'
 import { CamView } from '@/components/CamView'
 import { gradeTone } from '@/lib/cam'
 import { InspectionDrawer, TraceTimeline } from '@/components/InspectionDrawer'
+import { PausedNote } from '@/components/PausedNote'
 import { Badge } from '@/components/ui'
 
 const STARTERS = new Set(['RM', 'ADMIN'])
@@ -17,6 +18,8 @@ const STARTERS = new Set(['RM', 'ADMIN'])
 export function CamPanel({ deal }: { deal: DealDetail }) {
   const qc = useQueryClient()
   const role = useMe().data?.role ?? ''
+  const blocked = useStartBlocked('cam_draft')
+  const pausedId = useId()
   const [runId, setRunId] = useState<string | null>(null)
   const [inspect, setInspect] = useState<string | null>(null)
   const { events, status } = useRunStream(runId)
@@ -59,12 +62,14 @@ export function CamPanel({ deal }: { deal: DealDetail }) {
         <>
           <button
             type="button"
-            disabled={start.isPending || status === 'RUNNING'}
+            disabled={start.isPending || status === 'RUNNING' || blocked !== null}
+            aria-describedby={blocked ? pausedId : undefined}
             onClick={() => start.mutate()}
             className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2 font-medium text-white hover:bg-violet-700 disabled:opacity-60"
           >
             <FileText className="size-4" aria-hidden /> {status === 'RUNNING' ? 'Drafting…' : 'Draft credit memo'}
           </button>
+          <PausedNote id={pausedId} reason={blocked} />
           <p className="text-xs text-slate-500">The agent computes the ratios, compares them with industry medians and drafts the memo. A credit officer who isn't you reviews it.</p>
         </>
       ) : (

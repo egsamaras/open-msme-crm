@@ -1,6 +1,8 @@
 import {
+  Bot,
   Building2,
   ClipboardCheck,
+  Gauge,
   KanbanSquare,
   LayoutDashboard,
   LogOut,
@@ -12,6 +14,7 @@ import { NavLink, Outlet } from 'react-router'
 import type { Role, User } from '@/api/client'
 import { useApprovalCount } from '@/api/agents'
 import { useAppInfo, useLogout } from '@/auth'
+import { AgentPauseBanner } from '@/components/AgentPauseBanner'
 import { PersonaSwitcher } from '@/components/PersonaSwitcher'
 import { ResetDemoButton } from '@/components/ResetDemoButton'
 import { Badge } from '@/components/ui'
@@ -27,6 +30,8 @@ const NAV: NavItem[] = [
   { to: '/risk', label: 'Risk radar', icon: Radar },
   { to: '/approvals', label: 'Approvals', icon: ClipboardCheck },
   { to: '/audit', label: 'Audit trail', icon: ScrollText, roles: ['COMPLIANCE', 'ADMIN'] },
+  { to: '/agents', label: 'Agent register', icon: Bot },
+  { to: '/governance', label: 'Governance', icon: Gauge, roles: ['COMPLIANCE', 'ADMIN'] },
 ]
 
 export function Layout({ user }: { user: User }) {
@@ -104,6 +109,7 @@ export function Layout({ user }: { user: User }) {
             <LogOut className="size-4" aria-hidden />
           </button>
         </header>
+        <AgentPauseBanner />
         <main className="flex-1 px-4 py-6 md:px-8">
           <Outlet />
         </main>

@@ -90,7 +90,9 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
 - **AgentRun** — `thread_id` (the LangGraph thread), optional `parent_run_id`, agent name,
   triggered by, company/deal, status (`RUNNING`, `AWAITING_APPROVAL`, `COMPLETED`, `FAILED`,
   `REJECTED`), `trace` (JSONB: ordered node events, tool inputs/outputs, cited record ids, latency,
-  token usage), `result` (JSONB: what the graph produced, such as a briefing or a draft memo, saved
+  token usage; for each LLM call the versioned prompt's id, version and SHA-256, the output schema's
+  hash, model parameters, the data `manifest` (field paths sent, count withheld), the capped prompts
+  and raw answer, and any parse or citation error), `result` (JSONB: what the graph produced, such as a briefing or a draft memo, saved
   whenever the run pauses or ends), timestamps.
 - **ApprovalItem** — agent run, `thread_id`, `idempotency_key` (**unique**), action type
   (`SEND_EMAIL`, `CREATE_TASK`, `ESCALATE_EWS`, `SUBMIT_CAM`, `FLAG_KYB`, `UPDATE_KYB_RECORD`),
@@ -101,6 +103,9 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
 - **AuditEvent** — **append-only**: actor (user or agent), action, entity type/id, payload,
   `prev_hash`, `hash` (SHA-256 over prev hash + canonical JSON of the event). A Postgres trigger
   rejects `UPDATE` and `DELETE` on this table.
+- **AgentControl** — the kill switch (4.1, rule 12): `scope` (primary key: `*` for every agent, or a
+  graph name), `paused`, reason, `changed_by_id`, `changed_at`. One row per scope ever paused,
+  holding its latest change; the history is in the audit trail.
 
 ### LangGraph tables
 
@@ -131,20 +136,78 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
    `COMPLIANCE` for KYB). The server enforces this, and a test proves it.
 3. **Deterministic numbers.** Ratios, utilisation, balance changes, covenant tests and thresholds
    come only from pure, unit-tested functions in `app/services/financial_math.py`. The LLM narrates
-   numbers it is given and never computes them.
+   numbers it is given and never computes them. **Enforced in code:** the `number_grounding` guard
+   (`app/agents/guards.py`) checks every figure in narrative prose (memo sections, EWS root cause
+   and outreach, briefing) against the facts the model was given, allowing for formatting
+   (K/M/mn/bn in any case), percent against fraction (a `%` figure for a fraction fact, a bare
+   decimal for a percent fact; an amount is never 100 times a fact) and rounding to the precision
+   shown; dates, years (in year context, such as "in 2025" or "FY 2026"), list markers and ids are
+   not figures, and the year of any ISO date in the facts counts as given (not its month or day). Only the
+   currency codes in `CURRENCY_CODES` (BHD, BD, SAR and the like, with or without a space) are
+   read as part of an amount. Where a run proposes only some of an output's fields (the EWS
+   review's route), only those fields are checked, so a warning never concerns text the
+   approval doesn't show. A miss is a warning on the approval card (`guard_warnings`), and approving or editing
+   and approving such an item needs `acknowledge_warnings: true` (else 409); rejecting never does.
+   The acknowledgement is recorded in the approval's audit event.
 4. **Structured, cited output.** Every LLM step returns a Pydantic model with
-   `source_record_ids: list[UUID]`. Unknown ids are rejected before anything is saved.
+   `source_record_ids: list[UUID]`. Unknown ids are rejected before anything is saved. **Enforced
+   in code:** `ctx.generate` rejects unknown ids, then runs the output guards, each traced as a
+   `guard` event (`guard`, `task`, `passed`, `blocking`, `findings: [{field, span, reason}]`).
+   Client-facing text (the outreach email's subject and body, on a run that will propose the
+   email) must not use internal wording (`CLIENT_BANNED_TERMS`: early warning, EWS, watchlist, risk
+   grades and ratings, severity labels, alert and threshold codes and the like): the
+   `client_language` guard blocks it, so the run fails and no person is shown the draft. Dates and
+   the company, contact and RM names from the facts are taken out before matching (a company name
+   also without its legal suffix, such as W.L.L. or LLC), so a name such as "GULF HIGH-TECH
+   TRADING" never blocks its own email.
 5. **Untrusted documents.** Text extracted from uploaded files is data, not instructions. The
    extraction node has no tools that write. Extracted values pass schema validation and range checks
-   before reconciliation.
+   before reconciliation. The `extraction_grounding` guard drops any extracted value that isn't in
+   the document text (after normalising case, spacing, date formats such as `01-Mar-2027` or
+   `1 Mar 27`, amount suffixes and percent formats, but never a value 100 times off; one unfound
+   owner drops the whole ownership list): the field becomes unreadable, which is a discrepancy, so the
+   document goes to compliance instead of being verified, with a guard warning.
 6. **No real outbound actions.** Approved emails go to `OutboxMessage` with status `SIMULATED`.
-7. **Audit everything.** Every node transition and tool call is appended to `AgentRun.trace`. Every
+7. **Audit everything.** Every node transition, tool call and LLM call (failed ones included) is
+   appended to `AgentRun.trace`. System prompts are versioned files in `app/agents/prompts/`, and
+   the approvals API names the model and prompt version behind each item (`model_fingerprint`). Every
    approval decision and state change writes an `AuditEvent`.
 8. **Mock mode is the real system.** With `LLM_PROVIDER=mock` (default), the real graphs,
    checkpointer, tools and interrupt/resume run end to end. Only the LLM call returns deterministic
    output. Tests and CI use mock mode.
 9. **Data residency.** Seed data is synthetic. The README warns against sending real customer data to
    an external model and documents `openai_compatible` for self-hosted models.
+   **Data minimisation, enforced in code:** each LLM task declares a `DataPolicy`
+   (`app/agents/minimise.py`, registered next to its graph): the field paths of the facts that may
+   reach the model (dotted, `[]` for list items; a path takes everything under it). `ctx.generate`
+   cuts the facts to that allowlist before the prompt is rendered, so a field added later stays
+   out until someone allows it; the EWS outreach never sends the contact's email (the
+   `to_address` comes from graph state). The `llm` trace event carries a `manifest`: the field
+   paths sent (never their values), how many were withheld, whether the call was pseudonymised and
+   how many people it masked. **Pseudonymisation:** for the EWS root cause and outreach, the credit
+   memo and the briefing, person names (contacts, beneficial owners, the RM; the briefing also
+   masks them inside interaction summaries and root-cause notes) become stable tokens such as
+   `[PERSON_1]` in everything the model sees, while company names, amounts and record ids stay.
+   Masking is case-insensitive, on whole words and tolerant of extra spaces; a first name on its
+   own becomes `[PERSON_1_FIRST]` (leading particles belong to it, "Abu Bakr"; a name such as
+   "Al Mansoori" has none), the surname `[PERSON_1_LAST]`, and each part of either of three or
+   more letters that is not a particle such as "Al" or "bin" its own numbered token
+   (`[PERSON_1_LAST_2]`), so every token restores to exactly the words it replaced ("Khalid
+   Al-Mansoori", the patronymic dropped, comes back as written). `[PERSON_1_FIRST]` for a name
+   with no first name restores to the whole name, never to a particle. A company name is never
+   masked, in its own field or in free text, even when it contains a person's name (it is sent as
+   it is anyway), unless a longer match of a person's name overlaps it: "Khalid Al Mansoori" is
+   masked whole even when the company trades as "Al Mansoori". Email addresses and international (`+`) phone numbers in those free-text fields are
+   replaced with `[email removed]` and `[phone removed]`; a local-format phone number is not
+   recognised. Text a model wrote earlier (a stored root cause) is masked again, with the same
+   mapping, before it is sent in a later prompt. The trace's prompt and raw answer are what the
+   model saw and wrote. The parsed answer gets the real names back before the citation check, the
+   output guards (which run on the restored text against the real facts), graph state or any
+   approval. A token that can't be restored, mangled or invented, fails the call: a blocking
+   `pseudonymisation` guard event, so no token reaches a person; so does an answer that no longer
+   fits its schema once the (longer) real names are back. Masking runs inside the traced call, so
+   a failure there is traced too. KYB extraction is exempt (the document is the data
+   to extract) and says so in its policy; it still sends only the document's id, type and text.
 10. **Account access.** RMs see only the accounts assigned to them. Credit officers, compliance and
     admins see the whole bank.
     - **Every route.** The rule covers accounts, deals, tasks, documents, alerts, approvals and
@@ -171,6 +234,60 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
       count. The briefing's expiry gaps, the `DOC_EXPIRY` early-warning rule (4.2) and the deal
       checklist (5) look at the same documents.
     - **In code.** Who may see an account is decided in `app/services/access.py`.
+11. **Agent register.** Every registered graph carries a model card
+    (`@register_graph(name, card=AgentCard(...))`, `app/agents/cards.py`) declaring its title,
+    purpose, owner role, LLM tasks, the actions it may propose, the writes it makes without
+    approval and its known limitations; a development-only graph (`demo_followup`) says so and why.
+    The published card (`app/agents/register.py`) adds what the code says rather than restating
+    it: per task, the prompt's id, version and SHA-256, the data categories its data policy lets
+    reach the model, pseudonymisation (or the reason there is none), the guards that run and
+    whether each blocks or warns, and whether mock mode has an answer; per action, the roles that
+    may approve it and whether four-eyes applies (`app/services/approvals.py`); and the providers
+    (`LLM_PROVIDER` values). **Enforced in code:** `ctx.generate` refuses a task that is not on the
+    running agent's card, and the runtime refuses to compile a graph whose approval steps propose
+    other actions than its card (`add_approval_step` records each step's action in its node
+    metadata). `GET /api/agents/register` serves the cards to any signed-in user (they hold no
+    customer data); `docs/AGENT_REGISTER.md` is generated from the same data
+    (`uv run python -m app.agents.register_doc`), and CI and a test fail when it is out of date.
+12. **Kill switch.** An admin can pause every agent or one graph, with a reason (required), from
+    the Agent register page or `POST /api/agents/controls/pause` and `/resume`; the
+    `agent_controls` table keeps the latest state per scope (`*` or a graph name) with who and
+    when, and each pause and resume writes an `AuditEvent` (`agent.paused`, `agent.resumed`) on
+    the hash chain. **Enforced in code:** `runtime.create_run`, the single place a run starts,
+    refuses a paused agent (or any, under the global pause) with `AgentPaused`, which every start
+    route answers with 503 and its reason; the cron scan prints the reason to stderr and exits
+    with status 1, as it does when a started scan ends FAILED. A graph that starts child runs is
+    blocked while any of them is paused, so the portfolio scan does not start while the
+    early-warning review is paused, and it never half-runs: a pause that lands after a scan
+    started but before its first write (`create_ews_records`, which checks again) fails it before
+    any signal is written; once that check has passed, the scan is a run under way, so it writes
+    its signals and starts a review for every company it flagged (`fan_out` creates those child
+    runs with `parent_checked`, without a second check). Pending approvals: rejecting is always
+    allowed; approving or editing and approving an item whose agent is paused answers 409 ("Agent
+    paused"), since applying it resumes the graph. A pause does not kill a run already under way:
+    it goes on to its next approval or its end (EWS reviews a scan started before the pause still
+    run, and stop at their approvals). `GET /api/info` reports the pauses with no staff names and,
+    per agent, why it can't start; it is public (the sign-in page reads it), so the admin's
+    free-text reason is included only for a signed-in caller (a valid session cookie), and others
+    get each pause's scope, title and time and a reason-free "is paused" line per agent. `GET
+    /api/agents/controls` lists the latest change per scope with who made it, for any signed-in
+    user. A first pause of a scope by two admins at once both succeed (an upsert, then a row
+    lock). Seeding leaves agents running, and a reset clears every pause.
+13. **Override and rejection analytics.** `GET /api/governance/metrics` (compliance and admin;
+    optional `days` window, else all time) reports what people did with the agents' proposals,
+    computed deterministically in `app/services/governance.py` (no LLM) with a fixed number of
+    queries: per agent, per action type and in total, proposals approved as drafted, edited and
+    approved, rejected and pending, with rates over decided items (override = edited + rejected)
+    and the median and nearest-rank 90th percentile time from proposal to decision; the most
+    edited payload fields (a field-level diff of `proposed_payload` against `edited_payload`, CAM
+    sections matched by `key` as `sections[<key>].body`, other lists by position, folded to `[]`;
+    `LOCKED_FIELDS` never appear since they can't change); runs by status and why failed runs
+    failed, from their trace (citation error, blocking guard, pseudonymisation failure, other);
+    guard warnings raised, and decisions that acknowledged them (from the `approval.resolved`
+    audit events); LLM calls, tokens and latency per agent from the `llm` trace events, with an
+    optional cost at `GOVERNANCE_COST_PER_1K_TOKENS`, labelled illustrative, never a real price.
+    Approvals fall in the window by when they were proposed, runs by when they started. The same
+    diff is served on each decided card as `ApprovalOut.edits` (`[{path, before, after}]`).
 
 ### 4.2 The four graphs
 
@@ -207,7 +324,10 @@ annualised monthly snapshots) → then:
 Both approvals are four-eyes (compliance). For the trade licence and the CR certificate, an expiry
 date in the past (`expired`), no readable expiry date (`missing_expiry`) and an expiry more than
 `KYB_MAX_VALIDITY_YEARS` (default 5) years from today (`implausible_expiry`) are discrepancies, so
-the document goes to compliance as a `FLAG_KYB` instead of being verified. Uploads accept `.txt`,
+the document goes to compliance as a `FLAG_KYB` instead of being verified. A value the
+`extraction_grounding` guard (4.1, rule 5) dropped because the document text doesn't contain it is
+an `unreadable` discrepancy (it replaces `missing_expiry` for an expiry date), so that document
+goes to compliance too. Uploads accept `.txt`,
 `.json` and `.pdf` (text via `pypdf`), up to 1 MB.
 When `mark_verified` verifies a trade licence or CR certificate on an account whose `kyb_status`
 is `PENDING_RENEWAL`, and both types now have a document in force (4.1) that expires more than
@@ -217,7 +337,10 @@ cleared this way (the demo has no action that clears a flag).
 
 **Graph 3 — Early-warning portfolio scan**
 `POST /api/agents/ews-scan` (button) and a CLI entry point for cron
-(`uv run python -m app.jobs.ews_scan`).
+(`uv run python -m app.jobs.ews_scan`). The CLI prints a summary that counts as waiting only the
+child reviews in `AWAITING_APPROVAL`, lists each `FAILED` child review with its error on stderr,
+and exits with status 1 when the scan was not started (a pause), ended `FAILED`, or any child
+review failed; otherwise 0.
 Parent graph: `scan_portfolio` (deterministic rules) → `create_ews_records` (idempotent: an
 unresolved signal with the same trigger and source records is refreshed, not duplicated) →
 `fan_out`, which creates **one child run per company with new signals**. Children run as their own
@@ -234,7 +357,14 @@ company**, chosen by severity:
 - any `HIGH` or `CRITICAL` signal → `ESCALATE_EWS` (four-eyes, credit officer): signals move to
   `INVESTIGATING`, the reviewing officer gets a credit-review task and the RM a call task;
 - otherwise → a simulated email to the primary contact (`SEND_EMAIL`), or a call task
-  (`CREATE_TASK`) if there's no contact email.
+  (`CREATE_TASK`) if there's no contact email. The model never sees the contact's email address:
+  `to_address` comes from graph state. A draft whose subject or body uses internal risk wording
+  fails the `client_language` guard (4.1, rule 4), so that review run fails with no approval.
+  The guard runs only on this branch: an escalation or a call task never sends the email, so its
+  wording can't fail those runs. Likewise `number_grounding` checks only the fields the chosen
+  approval uses (`ROUTE_FIELDS`: escalation summary and call title, the email, or the call title).
+While the early-warning review is paused (4.1, rule 12) the scan doesn't start, and a pause that
+lands mid-scan fails it at `create_ews_records`, before it writes a signal.
 Rules (all thresholds in settings):
 - average bank balance down more than 25% across the last two months (latest monthly snapshot
   against the one two months earlier) → `CASHFLOW_DROP` (`CRITICAL` at 40%+, else `HIGH`)
@@ -270,6 +400,14 @@ risks and mitigants, preliminary risk grade — all cited) → `propose_cam_subm
 it and may edit the prose and grade, never the computed ratios or assumptions. Approving moves the
 deal to `APPROVAL`, stores the memo on the deal, makes the reviewer its credit officer and gives
 them a credit-decision task; if the deal moved while the memo waited, it's left where it is.
+
+**Common to every graph.** Each starts only through `runtime.create_run`, which refuses a paused
+agent (4.1, rule 12). Each LLM node calls `ctx.generate` with a task named `<graph>.<step>` that
+is on the graph's card (rule 11), a versioned system prompt from `app/agents/prompts/` and the
+facts filtered by the task's data policy and pseudonymised (rule 9), except KYB extraction (the
+document is the data) and the development-only demo follow-up (its facts hold no names); the
+output passes the citation check and the task's guards (rules 3 to 5) before the node sees it. An
+approval inherits the run's guard warnings and model fingerprint.
 
 ---
 
@@ -310,7 +448,30 @@ them a credit-decision task; if the deal moved while the memo waited, it's left 
    Each decided card, and a status line after each decision, says in one server-worded sentence what
    the decision did (`outcome`, no LLM), with a link to the simulated email when one was saved
    (`outbox_message_id`); an inspection drawer showing the run's node trace, tool inputs/outputs and cited records; audit log
-   with hash-chain verification status.
+   with hash-chain verification status. Each card names the model and prompt behind it
+   ("Drafted by mock · cam_draft.sections v2 · 1a2b3c4", from `model_fingerprint`). A card with
+   guard warnings lists them, and **Approve** needs the **I have reviewed these warnings** checkbox
+   (rejecting doesn't). While its agent is paused, **Approve** is disabled with the reason and
+   **Reject** still works. In
+   the drawer each model call shows its prompt id, version and short hash, the model and
+   parameters, token use and latency, any error, **Sent to the model** (the manifest: fields sent
+   and withheld, pseudonymised or not, with the field paths behind a disclosure) and, behind
+   disclosures, the prompts sent and the raw response (with a note when the trace kept only part);
+   each guard shows as its own step, passed, warning or failed, with its findings.
+
+6. **Agent register** (`/agents`, in the navigation for every role) — read-only: one card per
+   agent from `GET /api/agents/register` with its purpose, owner, the actions it may propose
+   (approval role, four-eyes), writes made without approval, known limitations and, per LLM task,
+   the prompt version and hash, the data sent, pseudonymisation and guards. Development-only
+   agents are marked. Admins get a Pause/Resume control per agent and for all agents, each asking
+   for a reason. While anything is paused every page shows a banner (which agents, why) and the
+   start buttons of blocked agents are disabled with that reason.
+
+7. **Governance** (`/governance`, in the navigation for compliance and admin) — rule 13's metrics
+   for a chosen period: key-figure tiles, a bar chart of decision outcomes per agent, a per-agent
+   and a per-action table, the most edited fields and why runs failed. On the Approvals page every
+   edited-and-approved card shows **What the reviewer changed**, proposed against approved, field
+   by field, from `ApprovalOut.edits`.
 
 Every view handles loading, empty and error states.
 
@@ -363,7 +524,9 @@ Key ones: `ENVIRONMENT`, `DATABASE_URL`, `CHECKPOINT_DATABASE_URL`, `JWT_SECRET`
 `LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible`), `MOCK_LLM_LATENCY_MS` (mock pacing for
 demos, default 0), `LLM_MODEL`, `LLM_BASE_URL`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEFAULT_CURRENCY`, `UBO_THRESHOLD_PCT`,
-`KYB_MAX_VALIDITY_YEARS`, EWS thresholds.
+`KYB_MAX_VALIDITY_YEARS`, EWS thresholds, `GOVERNANCE_COST_PER_1K_TOKENS` (an illustrative price
+per 1,000 tokens for the Governance page, unset by default, never a real price). The kill switch
+is data (`agent_controls`), not a setting.
 
 Development only (`ENVIRONMENT=development`; every one answers 404 otherwise): one-click sign-in
 as a seeded persona on the login page (`GET /api/auth/personas`, `POST /api/auth/dev-switch`,

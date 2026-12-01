@@ -10,26 +10,40 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import aliased
 from sse_starlette.sse import EventSourceResponse
 
-from app.agents import runtime
+from app.agents import register, runtime
 from app.agents.actions import edit_error, payload_schema
 from app.api.deps import CurrentUser, SessionDep, require_roles
 from app.core.config import get_settings
 from app.db.session import get_sessionmaker
-from app.models import AgentRun, ApprovalItem, AuditEvent, Company, OutboxMessage, User
+from app.models import (
+    AgentControl,
+    AgentRun,
+    ApprovalItem,
+    AuditEvent,
+    Company,
+    OutboxMessage,
+    User,
+)
 from app.models.base import utcnow
 from app.models.enums import AgentRunStatus, ApprovalStatus, OutboxStatus, Role
 from app.schemas.agents import (
+    AgentControlIn,
+    AgentControlOut,
+    AgentRegisterOut,
     AgentRunDetail,
     AgentRunSummary,
     ApprovalCount,
     ApprovalOut,
     AuditEventOut,
+    GuardWarning,
+    ModelFingerprint,
     OutboxMessageOut,
     ResolveIn,
     SuggestedReviewer,
 )
-from app.services import audit, outcomes
+from app.services import agent_controls, audit, governance, outcomes
 from app.services.access import account_or_404, visible_accounts, visible_runs
+from app.services.agent_controls import GLOBAL, NotPaused
 from app.services.approvals import (
     is_four_eyes,
     required_roles,
@@ -38,6 +52,7 @@ from app.services.approvals import (
     suggest_reviewer,
 )
 from app.services.records import describe_records
+from app.services.wording import count
 
 router = APIRouter(tags=["agents"])
 
@@ -84,6 +99,33 @@ def _approvals_query() -> Any:
         .outerjoin(Reviewer, Reviewer.id == ApprovalItem.reviewer_id)
         .outerjoin(Trigger, Trigger.id == AgentRun.triggered_by_id)
     )
+
+
+def model_fingerprint(trace: list[dict[str, Any]]) -> ModelFingerprint | None:
+    """From the run's latest `llm` trace event (already loaded with the run: no extra query)."""
+    event = next((e for e in reversed(trace) if e.get("type") == "llm"), None)
+    if event is None:
+        return None
+    return ModelFingerprint(
+        provider=str(event.get("provider", "")),
+        model=event.get("model"),
+        prompt_id=event.get("prompt_id"),
+        prompt_version=event.get("prompt_version"),
+        prompt_hash=event.get("prompt_hash"),
+    )
+
+
+def guard_warnings(trace: list[dict[str, Any]]) -> list[GuardWarning]:
+    """Every non-blocking guard finding in the run's trace (loaded with the run: no extra query).
+    A blocking one never gets here: it fails the run before anything is proposed."""
+    return [
+        GuardWarning(
+            guard=str(e.get("guard")), field=str(f.get("field")), reason=str(f.get("reason"))
+        )
+        for e in trace
+        if e.get("type") == "guard" and not e.get("passed", True) and not e.get("blocking")
+        for f in e.get("findings") or []
+    ]
 
 
 async def _approvals_out(session: SessionDep, rows: list[Any], user: User) -> list[ApprovalOut]:
@@ -139,6 +181,11 @@ async def _approvals_out(session: SessionDep, rows: list[Any], user: User) -> li
                 ),
                 outbox_message_id=outcomes.outbox_message_id(item.action_type, result),
                 run=_run_summary(run, company_name, trigger),
+                model_fingerprint=model_fingerprint(run.trace),
+                guard_warnings=guard_warnings(run.trace),
+                edits=governance.payload_edits(
+                    item.action_type, item.proposed_payload, item.edited_payload
+                ),
             )
         )
     return out
@@ -206,19 +253,39 @@ async def resolve_approval(
     approval_id: uuid.UUID, body: ResolveIn, session: SessionDep, user: CurrentUser
 ) -> ApprovalOut:
     # Lock the row so two reviewers can't both resolve it.
-    item = await session.scalar(
-        select(ApprovalItem)
-        .join(AgentRun, AgentRun.id == ApprovalItem.agent_run_id)
-        .where(ApprovalItem.id == approval_id, visible_runs(user))
-        .with_for_update(of=ApprovalItem)
-    )
-    if item is None:
+    locked = (
+        await session.execute(
+            select(ApprovalItem, AgentRun.trace, AgentRun.agent_name)
+            .join(AgentRun, AgentRun.id == ApprovalItem.agent_run_id)
+            .where(ApprovalItem.id == approval_id, visible_runs(user))
+            .with_for_update(of=ApprovalItem)
+        )
+    ).first()
+    if locked is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such approval item")
+    item, trace, agent_name = locked
     if item.status != ApprovalStatus.PENDING:
         raise HTTPException(status.HTTP_409_CONFLICT, "This item has already been resolved")
     blocker = review_blocker(item, user)
     if blocker:
         raise HTTPException(status.HTTP_403_FORBIDDEN, blocker)
+    # Applying resumes the graph, so a paused agent's item can only be rejected for now.
+    if body.decision == "APPROVE":
+        control = agent_controls.blocker(await agent_controls.active(session), (GLOBAL, agent_name))
+        if control is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Agent paused. {agent_controls.message(control)}. You can reject it now, or "
+                "approve it once the agent is resumed.",
+            )
+
+    warnings = guard_warnings(trace)
+    if body.decision == "APPROVE" and warnings and not body.acknowledge_warnings:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"The draft has {count(len(warnings), 'guard warning')}: read them, then approve "
+            "with acknowledge_warnings set",
+        )
 
     final = item.proposed_payload
     if body.decision == "REJECT":
@@ -258,6 +325,9 @@ async def resolve_approval(
             "action_type": item.action_type.value,
             "edited": item.edited_payload is not None,
             "note": body.note,
+            "acknowledged_warnings": (
+                [w.model_dump() for w in warnings] if new_status != ApprovalStatus.REJECTED else []
+            ),
         },
         actor_user_id=user.id,
     )
@@ -411,6 +481,81 @@ async def stream_run(
             await asyncio.sleep(0.25)
 
     return EventSourceResponse(events())
+
+
+# ---------- agent register ----------
+
+
+@router.get("/api/agents/register", response_model=AgentRegisterOut)
+async def agent_register(_: CurrentUser) -> AgentRegisterOut:
+    """The model card of every registered agent. Any signed-in user: it holds no customer data."""
+    return register.build()
+
+
+# ---------- kill switch ----------
+
+
+def _control_out(control: AgentControl, changed_by_name: str | None) -> AgentControlOut:
+    return AgentControlOut(
+        agent_name=None if control.scope == GLOBAL else control.scope,
+        title=agent_controls.title(control.scope),
+        paused=control.paused,
+        reason=control.reason,
+        changed_by_name=changed_by_name,
+        changed_at=control.changed_at,
+    )
+
+
+@router.get("/api/agents/controls", response_model=list[AgentControlOut])
+async def list_agent_controls(session: SessionDep, _: CurrentUser) -> list[AgentControlOut]:
+    """The latest pause or resume of every scope ever paused, the global switch first."""
+    rows = await session.execute(
+        select(AgentControl, User.full_name).outerjoin(User, User.id == AgentControl.changed_by_id)
+    )
+    return [
+        _control_out(c, name)
+        for c, name in sorted(rows.all(), key=lambda r: (r[0].scope != GLOBAL, r[0].scope))
+    ]
+
+
+async def _set_paused(
+    session: SessionDep, body: AgentControlIn, user: User, *, paused: bool
+) -> AgentControlOut:
+    if body.agent_name is not None and body.agent_name not in runtime.registry():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such agent")
+    try:
+        control = await agent_controls.set_paused(
+            session,
+            scope=body.agent_name or GLOBAL,
+            paused=paused,
+            reason=body.reason,
+            user_id=user.id,
+        )
+    except NotPaused as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
+    await session.commit()
+    return _control_out(control, user.full_name)
+
+
+@router.post("/api/agents/controls/pause", response_model=AgentControlOut)
+async def pause_agents(
+    body: AgentControlIn,
+    session: SessionDep,
+    user: Annotated[User, Depends(require_roles(Role.ADMIN))],
+) -> AgentControlOut:
+    """Kill switch: stop one agent (or, with no agent_name, every agent) from starting new runs
+    and from applying approvals. Runs already under way go on to their next approval."""
+    return await _set_paused(session, body, user, paused=True)
+
+
+@router.post("/api/agents/controls/resume", response_model=AgentControlOut)
+async def resume_agents(
+    body: AgentControlIn,
+    session: SessionDep,
+    user: Annotated[User, Depends(require_roles(Role.ADMIN))],
+) -> AgentControlOut:
+    """Lift a pause. Resuming one agent doesn't lift the global pause, and the reverse."""
+    return await _set_paused(session, body, user, paused=False)
 
 
 # ---------- development: demo agent ----------

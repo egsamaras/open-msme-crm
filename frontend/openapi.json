@@ -250,6 +250,130 @@
         "title": "AccountListItem",
         "type": "object"
       },
+      "ActionStats": {
+        "properties": {
+          "action_type": {
+            "$ref": "#/components/schemas/ActionType"
+          },
+          "approval_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "approved / decided; null if none",
+            "title": "Approval Rate Pct"
+          },
+          "approved": {
+            "description": "Approved as proposed",
+            "title": "Approved",
+            "type": "integer"
+          },
+          "decided": {
+            "description": "approved + edited + rejected",
+            "title": "Decided",
+            "type": "integer"
+          },
+          "edit_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "edited / decided",
+            "title": "Edit Rate Pct"
+          },
+          "edited": {
+            "description": "Edited, then approved",
+            "title": "Edited",
+            "type": "integer"
+          },
+          "median_decision_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proposal to decision, median",
+            "title": "Median Decision Seconds"
+          },
+          "override_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "(edited + rejected) / decided: how often people did not take the draft as is",
+            "title": "Override Rate Pct"
+          },
+          "p90_decision_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proposal to decision, 90th percentile",
+            "title": "P90 Decision Seconds"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "proposed": {
+            "description": "Approval items created",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "rejected": {
+            "title": "Rejected",
+            "type": "integer"
+          },
+          "rejection_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "rejected / decided",
+            "title": "Rejection Rate Pct"
+          }
+        },
+        "required": [
+          "proposed",
+          "approved",
+          "edited",
+          "rejected",
+          "pending",
+          "decided",
+          "approval_rate_pct",
+          "edit_rate_pct",
+          "rejection_rate_pct",
+          "override_rate_pct",
+          "median_decision_seconds",
+          "p90_decision_seconds",
+          "action_type"
+        ],
+        "title": "ActionStats",
+        "type": "object"
+      },
       "ActionType": {
         "enum": [
           "SEND_EMAIL",
@@ -261,6 +385,294 @@
         ],
         "title": "ActionType",
         "type": "string"
+      },
+      "AgentCardOut": {
+        "properties": {
+          "data_categories": {
+            "description": "Every category any of its LLM tasks may send",
+            "items": {
+              "type": "string"
+            },
+            "title": "Data Categories",
+            "type": "array"
+          },
+          "development_only": {
+            "title": "Development Only",
+            "type": "boolean"
+          },
+          "development_only_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Development Only Reason"
+          },
+          "guards": {
+            "description": "Every guard applied to any of its LLM tasks",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guards",
+            "type": "array"
+          },
+          "limitations": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Limitations",
+            "type": "array"
+          },
+          "llm_tasks": {
+            "items": {
+              "$ref": "#/components/schemas/LlmTaskOut"
+            },
+            "title": "Llm Tasks",
+            "type": "array"
+          },
+          "name": {
+            "description": "Registered graph name, as in AgentRun.agent_name",
+            "title": "Name",
+            "type": "string"
+          },
+          "owner_role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "proposes": {
+            "items": {
+              "$ref": "#/components/schemas/ProposedActionOut"
+            },
+            "title": "Proposes",
+            "type": "array"
+          },
+          "providers": {
+            "description": "LLM providers it runs with (LLM_PROVIDER values)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "pseudonymised": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "True if every LLM task is pseudonymised, False if any is not, null if it calls no model",
+            "title": "Pseudonymised"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "writes_without_approval": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Writes Without Approval",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "purpose",
+          "owner_role",
+          "development_only",
+          "development_only_reason",
+          "llm_tasks",
+          "data_categories",
+          "pseudonymised",
+          "proposes",
+          "writes_without_approval",
+          "guards",
+          "limitations",
+          "providers"
+        ],
+        "title": "AgentCardOut",
+        "type": "object"
+      },
+      "AgentControlIn": {
+        "properties": {
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The agent to pause or resume; null for every agent",
+            "title": "Agent Name"
+          },
+          "reason": {
+            "description": "Why, for the audit trail",
+            "maxLength": 500,
+            "minLength": 3,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "AgentControlIn",
+        "type": "object"
+      },
+      "AgentControlOut": {
+        "description": "The latest pause or resume of one scope.",
+        "properties": {
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for the global switch",
+            "title": "Agent Name"
+          },
+          "changed_at": {
+            "format": "date-time",
+            "title": "Changed At",
+            "type": "string"
+          },
+          "changed_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Changed By Name"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "title",
+          "paused",
+          "reason",
+          "changed_by_name",
+          "changed_at"
+        ],
+        "title": "AgentControlOut",
+        "type": "object"
+      },
+      "AgentPauseNotice": {
+        "properties": {
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The paused agent, or null when every agent is",
+            "title": "Agent Name"
+          },
+          "paused_at": {
+            "format": "date-time",
+            "title": "Paused At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the admin paused it; null for callers who aren't signed in",
+            "title": "Reason"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "title",
+          "reason",
+          "paused_at"
+        ],
+        "title": "AgentPauseNotice",
+        "type": "object"
+      },
+      "AgentPauseState": {
+        "description": "The kill switch as the UI needs it for its banner and start buttons.",
+        "properties": {
+          "blocked": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Why each agent that can't start right now can't, by agent name; the admin's reason is left out for callers who aren't signed in",
+            "title": "Blocked",
+            "type": "object"
+          },
+          "paused": {
+            "description": "Paused scopes, the global pause first",
+            "items": {
+              "$ref": "#/components/schemas/AgentPauseNotice"
+            },
+            "title": "Paused",
+            "type": "array"
+          }
+        },
+        "required": [
+          "paused",
+          "blocked"
+        ],
+        "title": "AgentPauseState",
+        "type": "object"
+      },
+      "AgentRegisterOut": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentCardOut"
+            },
+            "title": "Agents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "title": "AgentRegisterOut",
+        "type": "object"
       },
       "AgentRunDetail": {
         "properties": {
@@ -530,8 +942,37 @@
         "title": "AgentRunSummary",
         "type": "object"
       },
+      "AgentStats": {
+        "properties": {
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "decisions": {
+            "$ref": "#/components/schemas/DecisionStats"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/RunStats"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "title",
+          "decisions",
+          "runs"
+        ],
+        "title": "AgentStats",
+        "type": "object"
+      },
       "AppInfo": {
         "properties": {
+          "agents": {
+            "$ref": "#/components/schemas/AgentPauseState"
+          },
           "default_currency": {
             "title": "Default Currency",
             "type": "string"
@@ -553,7 +994,8 @@
           "environment",
           "llm_provider",
           "dev_persona_switch",
-          "default_currency"
+          "default_currency",
+          "agents"
         ],
         "title": "AppInfo",
         "type": "object"
@@ -625,9 +1067,25 @@
             ],
             "title": "Edited Payload"
           },
+          "edits": {
+            "description": "What the reviewer changed (proposed vs edited payload, locked fields excluded); empty unless edited_payload is set",
+            "items": {
+              "$ref": "#/components/schemas/FieldEdit"
+            },
+            "title": "Edits",
+            "type": "array"
+          },
           "four_eyes": {
             "title": "Four Eyes",
             "type": "boolean"
+          },
+          "guard_warnings": {
+            "description": "Output guard warnings from the run; approving needs acknowledge_warnings",
+            "items": {
+              "$ref": "#/components/schemas/GuardWarning"
+            },
+            "title": "Guard Warnings",
+            "type": "array"
           },
           "id": {
             "format": "uuid",
@@ -656,6 +1114,17 @@
               }
             ],
             "title": "Initiator Name"
+          },
+          "model_fingerprint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelFingerprint"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The model and prompt behind the run's latest LLM call; null if it made none"
           },
           "outbox_message_id": {
             "anyOf": [
@@ -1174,6 +1643,29 @@
         "title": "CovenantResult",
         "type": "object"
       },
+      "DataCategoryOut": {
+        "properties": {
+          "fields": {
+            "description": "Allowlisted paths under it; empty means all of it",
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "name": {
+            "description": "Top-level key of the facts, e.g. company or signals",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "fields"
+        ],
+        "title": "DataCategoryOut",
+        "type": "object"
+      },
       "DealDetail": {
         "properties": {
           "allowed_stages": {
@@ -1524,6 +2016,127 @@
         "title": "DealStage",
         "type": "string"
       },
+      "DecisionStats": {
+        "description": "What people did with the agents' proposals. Rates are percentages of decided items.",
+        "properties": {
+          "approval_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "approved / decided; null if none",
+            "title": "Approval Rate Pct"
+          },
+          "approved": {
+            "description": "Approved as proposed",
+            "title": "Approved",
+            "type": "integer"
+          },
+          "decided": {
+            "description": "approved + edited + rejected",
+            "title": "Decided",
+            "type": "integer"
+          },
+          "edit_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "edited / decided",
+            "title": "Edit Rate Pct"
+          },
+          "edited": {
+            "description": "Edited, then approved",
+            "title": "Edited",
+            "type": "integer"
+          },
+          "median_decision_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proposal to decision, median",
+            "title": "Median Decision Seconds"
+          },
+          "override_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "(edited + rejected) / decided: how often people did not take the draft as is",
+            "title": "Override Rate Pct"
+          },
+          "p90_decision_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Proposal to decision, 90th percentile",
+            "title": "P90 Decision Seconds"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "proposed": {
+            "description": "Approval items created",
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "rejected": {
+            "title": "Rejected",
+            "type": "integer"
+          },
+          "rejection_rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "rejected / decided",
+            "title": "Rejection Rate Pct"
+          }
+        },
+        "required": [
+          "proposed",
+          "approved",
+          "edited",
+          "rejected",
+          "pending",
+          "decided",
+          "approval_rate_pct",
+          "edit_rate_pct",
+          "rejection_rate_pct",
+          "override_rate_pct",
+          "median_decision_seconds",
+          "p90_decision_seconds"
+        ],
+        "title": "DecisionStats",
+        "type": "object"
+      },
       "DocumentOut": {
         "properties": {
           "check_run_id": {
@@ -1667,6 +2280,30 @@
           "assumptions"
         ],
         "title": "DraftCamOut",
+        "type": "object"
+      },
+      "EditedField": {
+        "properties": {
+          "action_type": {
+            "$ref": "#/components/schemas/ActionType"
+          },
+          "count": {
+            "description": "Edited-and-approved items that changed this field",
+            "title": "Count",
+            "type": "integer"
+          },
+          "path": {
+            "description": "List positions folded to [], e.g. owners[].ownership_pct",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action_type",
+          "path",
+          "count"
+        ],
+        "title": "EditedField",
         "type": "object"
       },
       "EwsListItem": {
@@ -1986,6 +2623,200 @@
         "title": "FacilityOut",
         "type": "object"
       },
+      "FailureKinds": {
+        "description": "Why failed runs failed, read from their trace events.",
+        "properties": {
+          "citation": {
+            "description": "The model cited a record it was not given",
+            "title": "Citation",
+            "type": "integer"
+          },
+          "guard_block": {
+            "description": "A blocking output guard (e.g. client_language)",
+            "title": "Guard Block",
+            "type": "integer"
+          },
+          "other": {
+            "title": "Other",
+            "type": "integer"
+          },
+          "pseudonymisation": {
+            "description": "A pseudonym token could not be restored",
+            "title": "Pseudonymisation",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "citation",
+          "guard_block",
+          "pseudonymisation",
+          "other"
+        ],
+        "title": "FailureKinds",
+        "type": "object"
+      },
+      "FieldEdit": {
+        "description": "One field a reviewer changed before approving (proposed vs edited payload).",
+        "properties": {
+          "after": {
+            "description": "As approved; null if the reviewer removed it",
+            "title": "After"
+          },
+          "before": {
+            "description": "As the agent proposed it; null if the reviewer added it",
+            "title": "Before"
+          },
+          "path": {
+            "description": "Where in the payload: `subject`, `sections[risks].body` (CAM sections by key), `owners[1].ownership_pct` (other lists by position)",
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "before",
+          "after"
+        ],
+        "title": "FieldEdit",
+        "type": "object"
+      },
+      "GovernanceMetricsOut": {
+        "description": "Deterministic aggregates over approval items and agent runs (no LLM involved).",
+        "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/ActionStats"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/AgentStats"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "cost_per_1k_tokens": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "GOVERNANCE_COST_PER_1K_TOKENS, if set. ILLUSTRATIVE, not a real price",
+            "title": "Cost Per 1K Tokens"
+          },
+          "decisions": {
+            "$ref": "#/components/schemas/DecisionStats"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "most_edited_fields": {
+            "items": {
+              "$ref": "#/components/schemas/EditedField"
+            },
+            "title": "Most Edited Fields",
+            "type": "array"
+          },
+          "runs": {
+            "$ref": "#/components/schemas/RunStats"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "window_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: all time",
+            "title": "Window Days"
+          }
+        },
+        "required": [
+          "window_days",
+          "since",
+          "generated_at",
+          "decisions",
+          "runs",
+          "agents",
+          "actions",
+          "most_edited_fields",
+          "cost_per_1k_tokens"
+        ],
+        "title": "GovernanceMetricsOut",
+        "type": "object"
+      },
+      "GuardOut": {
+        "properties": {
+          "blocking": {
+            "description": "True: a failure stops the run before a person sees it",
+            "title": "Blocking",
+            "type": "boolean"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "description": "citation_check, pseudonymisation or an app.agents.guards name",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "blocking",
+          "description"
+        ],
+        "title": "GuardOut",
+        "type": "object"
+      },
+      "GuardWarning": {
+        "description": "A non-blocking output guard finding on the run that drafted a proposal.",
+        "properties": {
+          "field": {
+            "description": "Where in the model's output, e.g. summary or owners[0]",
+            "title": "Field",
+            "type": "string"
+          },
+          "guard": {
+            "description": "number_grounding or extraction_grounding",
+            "title": "Guard",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "guard",
+          "field",
+          "reason"
+        ],
+        "title": "GuardWarning",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -2108,6 +2939,163 @@
         "title": "KybStatus",
         "type": "string"
       },
+      "LlmTaskOut": {
+        "properties": {
+          "data_categories": {
+            "description": "What may reach the model, from the task's data policy allowlist",
+            "items": {
+              "$ref": "#/components/schemas/DataCategoryOut"
+            },
+            "title": "Data Categories",
+            "type": "array"
+          },
+          "guards": {
+            "items": {
+              "$ref": "#/components/schemas/GuardOut"
+            },
+            "title": "Guards",
+            "type": "array"
+          },
+          "mock_handler": {
+            "description": "Whether mock mode has an answer for this task",
+            "title": "Mock Handler",
+            "type": "boolean"
+          },
+          "not_pseudonymised_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Not Pseudonymised Reason"
+          },
+          "people_masked": {
+            "description": "Field paths whose names become tokens",
+            "items": {
+              "type": "string"
+            },
+            "title": "People Masked",
+            "type": "array"
+          },
+          "prompt_hash": {
+            "description": "SHA-256 of the system prompt",
+            "title": "Prompt Hash",
+            "type": "string"
+          },
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "pseudonymised": {
+            "title": "Pseudonymised",
+            "type": "boolean"
+          },
+          "purpose": {
+            "description": "From the prompt file's front matter",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "purpose",
+          "prompt_id",
+          "prompt_version",
+          "prompt_hash",
+          "data_categories",
+          "pseudonymised",
+          "people_masked",
+          "not_pseudonymised_reason",
+          "guards",
+          "mock_handler"
+        ],
+        "title": "LlmTaskOut",
+        "type": "object"
+      },
+      "LlmUsage": {
+        "description": "From the runs' `llm` trace events (failed calls included).",
+        "properties": {
+          "avg_ms_per_call": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Over the calls that recorded a duration; a call that failed before the provider answered is left out",
+            "title": "Avg Ms Per Call"
+          },
+          "avg_tokens_per_call": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Over the calls that recorded token counts; a call that failed before the provider answered is left out",
+            "title": "Avg Tokens Per Call"
+          },
+          "calls": {
+            "title": "Calls",
+            "type": "integer"
+          },
+          "illustrative_cost": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "total_tokens / 1000 x GOVERNANCE_COST_PER_1K_TOKENS. ILLUSTRATIVE, not a real price; null when that setting is unset",
+            "title": "Illustrative Cost"
+          },
+          "input_tokens": {
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "total_ms": {
+            "title": "Total Ms",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "title": "Total Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "calls",
+          "input_tokens",
+          "output_tokens",
+          "total_tokens",
+          "total_ms",
+          "avg_tokens_per_call",
+          "avg_ms_per_call",
+          "illustrative_cost"
+        ],
+        "title": "LlmUsage",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -2126,6 +3114,70 @@
           "password"
         ],
         "title": "LoginIn",
+        "type": "object"
+      },
+      "ModelFingerprint": {
+        "description": "Which model and prompt drafted a proposal: the run's latest LLM call.",
+        "properties": {
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "prompt_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "SHA-256 of the system prompt",
+            "title": "Prompt Hash"
+          },
+          "prompt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a run traced before prompts were versioned",
+            "title": "Prompt Id"
+          },
+          "prompt_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Version"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "prompt_id",
+          "prompt_version",
+          "prompt_hash"
+        ],
+        "title": "ModelFingerprint",
         "type": "object"
       },
       "MsmeTier": {
@@ -2316,8 +3368,41 @@
         "title": "Product",
         "type": "string"
       },
+      "ProposedActionOut": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ActionType"
+          },
+          "approval_roles": {
+            "description": "Roles that may approve it (admin always may)",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "title": "Approval Roles",
+            "type": "array"
+          },
+          "four_eyes": {
+            "description": "The approver must not be the person who started the run",
+            "title": "Four Eyes",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "approval_roles",
+          "four_eyes"
+        ],
+        "title": "ProposedActionOut",
+        "type": "object"
+      },
       "ResolveIn": {
         "properties": {
+          "acknowledge_warnings": {
+            "default": false,
+            "description": "Required to approve (or edit and approve) an item with guard_warnings",
+            "title": "Acknowledge Warnings",
+            "type": "boolean"
+          },
           "decision": {
             "enum": [
               "APPROVE",
@@ -2367,6 +3452,61 @@
         ],
         "title": "Role",
         "type": "string"
+      },
+      "RunStats": {
+        "properties": {
+          "approvals_with_warnings": {
+            "description": "Proposals whose run raised a warning",
+            "title": "Approvals With Warnings",
+            "type": "integer"
+          },
+          "failed_runs": {
+            "title": "Failed Runs",
+            "type": "integer"
+          },
+          "failures": {
+            "$ref": "#/components/schemas/FailureKinds"
+          },
+          "guard_warnings_raised": {
+            "description": "Non-blocking guard findings in the runs",
+            "title": "Guard Warnings Raised",
+            "type": "integer"
+          },
+          "llm": {
+            "$ref": "#/components/schemas/LlmUsage"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "runs_by_status": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "$ref": "#/components/schemas/AgentRunStatus"
+            },
+            "title": "Runs By Status",
+            "type": "object"
+          },
+          "warnings_acknowledged": {
+            "description": "Decisions that recorded acknowledging the warnings (from the audit trail)",
+            "title": "Warnings Acknowledged",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "runs_by_status",
+          "failed_runs",
+          "failures",
+          "guard_warnings_raised",
+          "approvals_with_warnings",
+          "warnings_acknowledged",
+          "llm"
+        ],
+        "title": "RunStats",
+        "type": "object"
       },
       "ScreeningStatus": {
         "enum": [
@@ -3626,6 +4766,116 @@
         ]
       }
     },
+    "/api/agents/controls": {
+      "get": {
+        "description": "The latest pause or resume of every scope ever paused, the global switch first.",
+        "operationId": "list_agent_controls",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentControlOut"
+                  },
+                  "title": "Response List Agent Controls",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Agent Controls",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/controls/pause": {
+      "post": {
+        "description": "Kill switch: stop one agent (or, with no agent_name, every agent) from starting new runs\nand from applying approvals. Runs already under way go on to their next approval.",
+        "operationId": "pause_agents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentControlIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentControlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pause Agents",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
+    "/api/agents/controls/resume": {
+      "post": {
+        "description": "Lift a pause. Resuming one agent doesn't lift the global pause, and the reverse.",
+        "operationId": "resume_agents",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentControlIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentControlOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Resume Agents",
+        "tags": [
+          "agents"
+        ]
+      }
+    },
     "/api/agents/ews-scan": {
       "post": {
         "description": "Scan the accounts the user may see. Each company with new signals gets its own review and\napproval.",
@@ -3645,6 +4895,28 @@
         "summary": "Start Ews Scan",
         "tags": [
           "risk"
+        ]
+      }
+    },
+    "/api/agents/register": {
+      "get": {
+        "description": "The model card of every registered agent. Any signed-in user: it holds no customer data.",
+        "operationId": "agent_register",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRegisterOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Agent Register",
+        "tags": [
+          "agents"
         ]
       }
     },
@@ -4598,6 +5870,60 @@
         ]
       }
     },
+    "/api/governance/metrics": {
+      "get": {
+        "description": "Override and rejection analytics across every account (compliance and admin only): no\ncustomer data, only counts, durations, field names and token totals.",
+        "operationId": "governance_metrics",
+        "parameters": [
+          {
+            "description": "Only the last N days; omit for all time",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 3650,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Only the last N days; omit for all time",
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GovernanceMetricsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Governance Metrics",
+        "tags": [
+          "governance"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "operationId": "health",
@@ -4625,6 +5951,7 @@
     },
     "/api/info": {
       "get": {
+        "description": "Public (the sign-in page reads it), so the pause notices carry no names of staff, and the\nadmins' free-text reasons only go to signed-in users: a reason may name a customer or a\ncolleague. Signed out, each pause is its scope, title and time, and `blocked` says only what\nis paused.",
         "operationId": "info",
         "responses": {
           "200": {

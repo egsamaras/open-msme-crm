@@ -1,5 +1,5 @@
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -33,11 +33,33 @@ class PersonaSwitchIn(BaseModel):
     user_id: uuid.UUID
 
 
+class AgentPauseNotice(BaseModel):
+    agent_name: str | None = Field(description="The paused agent, or null when every agent is")
+    title: str
+    reason: str | None = Field(
+        description="Why the admin paused it; null for callers who aren't signed in"
+    )
+    paused_at: datetime
+
+
+class AgentPauseState(BaseModel):
+    """The kill switch as the UI needs it for its banner and start buttons."""
+
+    paused: list[AgentPauseNotice] = Field(description="Paused scopes, the global pause first")
+    blocked: dict[str, str] = Field(
+        description=(
+            "Why each agent that can't start right now can't, by agent name; the admin's reason "
+            "is left out for callers who aren't signed in"
+        )
+    )
+
+
 class AppInfo(BaseModel):
     environment: str
     llm_provider: str
     dev_persona_switch: bool
     default_currency: str
+    agents: AgentPauseState
 
 
 class AccountListItem(OrmModel):

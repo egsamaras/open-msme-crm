@@ -1,4 +1,4 @@
-from app.models.agents import AgentRun, ApprovalItem, AuditEvent, OutboxMessage
+from app.models.agents import AgentControl, AgentRun, ApprovalItem, AuditEvent, OutboxMessage
 from app.models.base import Base
 from app.models.crm import (
     BeneficialOwner,
@@ -16,6 +16,7 @@ from app.models.crm import (
 )
 
 __all__ = [
+    "AgentControl",
     "AgentRun",
     "ApprovalItem",
     "AuditEvent",

@@ -10,35 +10,89 @@ from langgraph.graph import StateGraph
 from langgraph.types import Command
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents import cards
+from app.agents.cards import AgentCard
 from app.agents.checkpointer import get_checkpointer
 from app.agents.context import AgentContext, Tracer, reset_context, set_context
-from app.agents.hitl import APPROVED
+from app.agents.hitl import APPROVED, approval_actions
 from app.agents.llm import get_llm
 from app.db.session import get_sessionmaker
 from app.models import AgentRun
 from app.models.base import utcnow
 from app.models.enums import AgentRunStatus
+from app.services import agent_controls
+from app.services.agent_controls import GLOBAL, AgentPaused
 
 GraphFactory = Callable[[], StateGraph[Any]]
 _REGISTRY: dict[str, GraphFactory] = {}
 _COMPILED: dict[tuple[str, int], Any] = {}
+# Agents a graph starts as child runs: pausing one of them blocks the graph too, so it never
+# half-runs (a portfolio scan that can't start its reviews doesn't start).
+_STARTS: dict[str, tuple[str, ...]] = {}
 
 TERMINAL = {AgentRunStatus.COMPLETED, AgentRunStatus.FAILED, AgentRunStatus.REJECTED}
 
 
-def register_graph(name: str) -> Callable[[GraphFactory], GraphFactory]:
+def register_graph(
+    name: str, *, card: AgentCard, starts: tuple[str, ...] = ()
+) -> Callable[[GraphFactory], GraphFactory]:
+    """Register a graph builder with its model card (`app/agents/cards.py`). `starts` names the
+    agents it runs as child runs; pausing any of them stops this one from starting."""
+
     def register(factory: GraphFactory) -> GraphFactory:
         _REGISTRY[name] = factory
+        _STARTS[name] = starts
+        cards.register(name, card)
         return factory
 
     return register
+
+
+def registry() -> dict[str, GraphFactory]:
+    return dict(_REGISTRY)
+
+
+def check_card(name: str, builder: StateGraph[Any]) -> None:
+    """The graph's approval steps must propose exactly the actions its card declares."""
+    declared = set(cards.card(name).proposes)
+    built = approval_actions(builder)
+    if built != declared:
+        raise ValueError(
+            f"Agent {name!r}: its approval steps propose {sorted(built)}, "
+            f"its card declares {sorted(declared)}"
+        )
+
+
+def pause_scopes(name: str) -> tuple[str, ...]:
+    """The kill-switch scopes that stop `name` from starting, the global one first."""
+    return (GLOBAL, name, *_STARTS.get(name, ()))
+
+
+async def start_blockers(session: AsyncSession, *, with_reason: bool = True) -> dict[str, str]:
+    """Why each registered agent can't start right now, for the agents that can't. `with_reason`
+    False leaves out the admins' free-text reasons (see `agent_controls.message`)."""
+    paused = await agent_controls.active(session)
+    out = {}
+    for name in sorted(_REGISTRY):
+        control = agent_controls.blocker(paused, pause_scopes(name))
+        if control is not None:
+            out[name] = agent_controls.message(control, name, with_reason=with_reason)
+    return out
+
+
+async def ensure_can_start(session: AsyncSession, name: str) -> None:
+    control = agent_controls.blocker(await agent_controls.active(session), pause_scopes(name))
+    if control is not None:
+        raise AgentPaused(agent_controls.message(control, name))
 
 
 def compiled_graph(name: str) -> Any:
     saver = get_checkpointer()
     key = (name, id(saver))
     if key not in _COMPILED:
-        _COMPILED[key] = _REGISTRY[name]().compile(checkpointer=saver)
+        builder = _REGISTRY[name]()
+        check_card(name, builder)
+        _COMPILED[key] = builder.compile(checkpointer=saver)
     return _COMPILED[key]
 
 
@@ -50,9 +104,21 @@ async def create_run(
     company_id: uuid.UUID | None = None,
     deal_id: uuid.UUID | None = None,
     parent_run_id: uuid.UUID | None = None,
+    parent_checked: bool = False,
 ) -> AgentRun:
+    """The single place a run starts, so the kill switch is checked here: raises `AgentPaused`
+    (503 in the API) while the agent, an agent it starts, or every agent is paused.
+
+    `parent_checked` skips the check for a child run whose parent already passed it for the
+    child's agent too (`pause_scopes` lists the agents a graph starts): the parent is a run under
+    way, which a pause does not kill, so it finishes starting its children. They then stop at
+    their approvals, which can't be applied while the agent is paused."""
     if agent_name not in _REGISTRY:
         raise LookupError(f"Unknown agent {agent_name!r}")
+    if parent_checked and parent_run_id is None:
+        raise ValueError("parent_checked needs the parent run")
+    if not parent_checked:
+        await ensure_can_start(session, agent_name)
     run = AgentRun(
         id=uuid.uuid4(),
         thread_id=f"{agent_name}:{uuid.uuid4()}",

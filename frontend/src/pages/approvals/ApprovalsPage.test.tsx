@@ -26,11 +26,11 @@ const SENT: Approval = {
   outcome: 'Simulated email saved to the outbox', outbox_message_id: 'm1',
 }
 
-function renderPage(routes: Record<string, () => Response>) {
+function renderPage(routes: Record<string, (req: Request) => Response | Promise<Response>>) {
   vi.stubGlobal('fetch', vi.fn(async (req: Request) => {
     const url = new URL(req.url)
     const key = `${req.method} ${url.pathname}${url.pathname === '/api/approvals' ? `?${url.searchParams.get('state')}` : ''}`
-    return routes[key]?.() ?? json(404, { detail: 'not mocked' })
+    return (await routes[key]?.(req)) ?? json(404, { detail: 'not mocked' })
   }))
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   qc.setQueryData(meKey, { id: 'u1', email: 'rm@demo.local', full_name: 'Layla Rahman', role: 'RM', branch: null })
@@ -88,5 +88,107 @@ describe('ApprovalsPage', () => {
     await user.click(within(card).getByRole('button', { name: 'Reject' }))
     const region = (await screen.findByText(/Rejected: nothing was changed\./)).closest('[role="status"]') as HTMLElement
     expect(within(region).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  it('shows what the reviewer changed on an edited card, and nothing on one approved as drafted', async () => {
+    const edited: Approval = {
+      ...SENT, id: 'a3', status: 'EDITED_AND_APPROVED',
+      edited_payload: { ...EMAIL.proposed_payload, subject: 'Quick catch-up' },
+      edits: [
+        { path: 'subject', before: 'Catch-up?', after: 'Quick catch-up' },
+        { path: 'owners[2]', before: null, after: { full_name: 'C', ownership_pct: '10.00' } },
+      ],
+    }
+    renderPage({
+      'GET /api/approvals?pending': () => json(200, []),
+      'GET /api/approvals?resolved': () => json(200, [edited, { ...SENT, edits: [] }]),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Decided' }))
+    const cards = await screen.findAllByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
+    const changes = within(cards[0]!).getByRole('region', { name: 'What the reviewer changed' })
+    const subject = within(changes).getByRole('listitem', { name: 'Changed subject' })
+    expect(subject).toHaveTextContent('Proposed: Catch-up?')
+    expect(subject).toHaveTextContent('Approved: Quick catch-up')
+    const added = within(changes).getByRole('listitem', { name: 'Changed owners[2]' })
+    expect(added).toHaveTextContent('Proposed: (empty)')
+    expect(added).toHaveTextContent('Approved: {"full_name":"C","ownership_pct":"10.00"}')
+    expect(within(cards[1]!).queryByRole('region', { name: 'What the reviewer changed' })).not.toBeInTheDocument()
+  })
+
+  it('shows the model fingerprint line on a card', async () => {
+    renderPage({
+      'GET /api/approvals?pending': () => json(200, [{
+        ...EMAIL,
+        model_fingerprint: { provider: 'mock', model: 'mock', prompt_id: 'ews_review.draft', prompt_version: '3', prompt_hash: 'a1b2c3d4e5f6' },
+      }, {
+        ...EMAIL, id: 'a9', company_name: 'Oasis Foods',
+        model_fingerprint: { provider: 'anthropic', model: 'claude-test', prompt_id: null, prompt_version: null, prompt_hash: null },
+      }]),
+    })
+    const card = await screen.findByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
+    expect(card).toHaveTextContent('Drafted by mock · ews_review.draft v3 · a1b2c3d')
+    const old = screen.getByRole('article', { name: 'Send an email (simulated): Oasis Foods' })
+    expect(old).toHaveTextContent('Drafted by anthropic (claude-test)')
+    expect(old).not.toHaveTextContent('v3')
+  })
+
+  it('needs the guard warnings acknowledged before approving, and says so to the server', async () => {
+    const resolve = vi.fn((body: unknown) => { void body; return json(200, SENT) })
+    renderPage({
+      'GET /api/approvals?pending': () => json(200, [{
+        ...EMAIL,
+        guard_warnings: [
+          { guard: 'number_grounding', field: 'body', reason: 'The number 42 is not in the facts' },
+          { guard: 'number_grounding', field: 'subject', reason: 'The number 7 is not in the facts' },
+        ],
+      }]),
+      'POST /api/approvals/a2/resolve': async (req) => resolve(await req.json()),
+    })
+    const user = userEvent.setup()
+    const card = await screen.findByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
+    const list = within(card).getByRole('region', { name: 'Guard warnings (2)' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    expect(list).toHaveTextContent('body: The number 42 is not in the facts (number_grounding)')
+
+    const approve = within(card).getByRole('button', { name: 'Approve' })
+    expect(approve).toBeDisabled()
+    expect(approve).toHaveAccessibleDescription(/read the 2 guard warnings above first/)
+    // Editing doesn't get round it.
+    await user.type(within(card).getByLabelText('Subject'), '!')
+    expect(within(card).getByRole('button', { name: 'Approve with my edits' })).toBeDisabled()
+    await user.click(within(card).getByRole('button', { name: 'Undo edits' }))
+
+    await user.click(within(card).getByRole('checkbox', { name: 'I have reviewed these warnings' }))
+    expect(approve).toBeEnabled()
+    await user.click(approve)
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce())
+    expect(resolve.mock.calls[0]![0]).toMatchObject({ decision: 'APPROVE', acknowledge_warnings: true })
+  })
+
+  it('shows no warnings or checkbox when the guards found nothing, and sends no acknowledgement', async () => {
+    const resolve = vi.fn((body: unknown) => { void body; return json(200, SENT) })
+    renderPage({
+      'GET /api/approvals?pending': () => json(200, [{ ...EMAIL, guard_warnings: [] }]),
+      'POST /api/approvals/a2/resolve': async (req) => resolve(await req.json()),
+    })
+    const card = await screen.findByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
+    expect(within(card).queryByRole('region', { name: /Guard warnings/ })).not.toBeInTheDocument()
+    expect(within(card).queryByRole('checkbox')).not.toBeInTheDocument()
+    await userEvent.setup().click(within(card).getByRole('button', { name: 'Approve' }))
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce())
+    expect(resolve.mock.calls[0]![0]).toMatchObject({ acknowledge_warnings: false })
+  })
+
+  it('keeps the warnings on a decided card, without the checkbox', async () => {
+    renderPage({
+      'GET /api/approvals?pending': () => json(200, []),
+      'GET /api/approvals?resolved': () => json(200, [{ ...SENT, guard_warnings: [{ guard: 'extraction_grounding', field: 'owners[0]', reason: 'Not found in the document' }] }]),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('tab', { name: 'Decided' }))
+    const card = await screen.findByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
+    expect(within(card).getByRole('region', { name: 'Guard warnings (1)' })).toHaveTextContent('owners[0]: Not found in the document')
+    expect(within(card).queryByRole('checkbox')).not.toBeInTheDocument()
   })
 })

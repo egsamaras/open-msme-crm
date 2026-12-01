@@ -38,7 +38,7 @@ from app.models.enums import (
 )
 from app.services import audit
 from app.services import ews_rules as rules
-from tests.conftest import login
+from tests.conftest import assert_guards_passed, login
 
 DUNES = sid("company", "dunes-logistics")  # balance drop
 FALCON = sid("company", "falcon-steel")  # utilisation above 90%
@@ -326,6 +326,15 @@ async def test_each_company_gets_its_own_paused_review(
     assert len(children) == 4
     assert {c["status"] for c in children} == {"AWAITING_APPROVAL"}
     assert {c["parent_run_id"] for c in children} == {scan["id"]}
+    routes = set()
+    for c in children:  # the mock root cause and drafts raise no guard findings
+        run = await _run(client, c["id"])
+        route = [e["node"] for e in run["trace"] if e["type"] == "node"][-1]
+        routes.add(route)
+        # client_language runs only where the email will be proposed to the client
+        emailed = ("client_language",) if route == "propose_outreach" else ()
+        assert_guards_passed(run, "pseudonymisation", "number_grounding", *emailed)
+    assert {"propose_escalation", "propose_outreach"} <= routes
 
     child = await _run(client, next(c["id"] for c in children if c["company_id"] == str(DUNES)))
     nodes = [e["node"] for e in child["trace"] if e["type"] == "node"]
@@ -339,6 +348,11 @@ async def test_each_company_gets_its_own_paused_review(
     assert sig is not None and sig.trigger == EwsTrigger.CASHFLOW_DROP
     assert sig.severity == Severity.HIGH and sig.status == EwsStatus.OPEN
     assert sig.root_cause_summary and "average bank balance fell" in sig.root_cause_summary
+    # saved while the run still awaits approval, so the card must list it as a write without one
+    assert child["status"] == "AWAITING_APPROVAL"
+    register = (await client.get("/api/agents/register")).json()
+    review = next(a for a in register["agents"] if a["name"] == "ews_review")
+    assert any("root-cause summary" in w for w in review["writes_without_approval"])
 
 
 async def test_severity_decides_the_action(client: AsyncClient, scan: dict[str, Any]) -> None:
