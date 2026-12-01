@@ -275,10 +275,13 @@ them a credit-decision task; if the deal moved while the memo waited, it's left 
 
 ## 5. Screens
 
-1. **Command centre** (`/`) — KPIs (accounts and markets, average utilisation, KYB attention, open
-   EWS alerts), a "proposals need your approval" banner linking to the queue, the user's open tasks,
-   and "run portfolio scan" with live progress. Upcoming document expiries show on the Accounts list,
-   the account's documents tab and the Risk radar.
+1. **Command centre** (`/`) — KPIs over the accounts the user can see (accounts and markets, average
+   utilisation, KYB attention, open EWS alerts), a "proposals need your approval" banner linking to
+   the queue when any wait for them, and the user's open tasks. RMs, credit officers and admins also
+   get "run portfolio scan" with live progress; compliance gets a pointer to their approvals queue and
+   the audit trail instead. Upcoming document expiries are not here: they show on the account's
+   documents tab, as `DOC_EXPIRY` alerts on the Risk radar, and, for compliance, in a "Next expiry"
+   column on the Accounts list.
 2. **Accounts** (`/accounts`, `/accounts/:id`) — searchable list; 360° view with tabs (overview,
    facilities and utilisation, financials with charts, owners and documents, interactions, EWS
    history) and a slide-over co-pilot panel for briefings.
