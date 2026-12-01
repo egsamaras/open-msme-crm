@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -10,6 +10,22 @@ function json(status: number, body: unknown) {
 
 const RM = { id: 'u1', email: 'rm@demo.local', full_name: 'Layla Rahman', role: 'RM', branch: null }
 const RM2 = { id: 'u2', email: 'rm2@demo.local', full_name: 'Yusuf Darwish', role: 'RM', branch: null }
+const CREDIT = { id: 'u3', email: 'credit@demo.local', full_name: 'Omar Faris', role: 'CREDIT_OFFICER', branch: null }
+const DEV_INFO = { environment: 'development', llm_provider: 'mock', dev_persona_switch: true, default_currency: 'BHD' }
+
+/** A pending escalation; the RM can't review it (four-eyes), the credit officer can. */
+function escalation(reviewer: 'rm' | 'credit') {
+  return {
+    id: 'a1', action_type: 'ESCALATE_EWS', status: 'PENDING', proposed_payload: { summary: 'Cash flow fell', rm_task_title: 'Call the owner' },
+    edited_payload: null, company_id: 'c2', company_name: 'Dunes Freight', initiator_id: 'u1', initiator_name: 'Layla Rahman',
+    reviewer_name: null, review_note: null, created_at: '2026-11-26T10:00:00Z', resolved_at: null,
+    required_roles: ['CREDIT_OFFICER', 'ADMIN'], four_eyes: true,
+    can_review: reviewer === 'credit', review_blocker: reviewer === 'credit' ? null : 'Needs a credit officer to review.',
+    reviewer_role: 'CREDIT_OFFICER', suggested_reviewer: reviewer === 'credit' ? null : { id: CREDIT.id, full_name: CREDIT.full_name, role: CREDIT.role },
+    outcome: null, outbox_message_id: null,
+    run: { id: 'r1', thread_id: 't1', agent_name: 'ews_review', status: 'AWAITING_APPROVAL', company_id: 'c2', company_name: 'Dunes Freight', deal_id: null, triggered_by_name: 'Layla Rahman', created_at: '2026-11-26T10:00:00Z', finished_at: null },
+  }
+}
 const ACCOUNT = {
   id: 'c1', legal_name: 'Falcon Light Steel Fabrication LLC', trading_name: 'Falcon Steel',
   cr_number: 'AE-123', country: 'AE', industry: 'Manufacturing', tier: 'MEDIUM', currency: 'AED',
@@ -123,5 +139,159 @@ describe('App', () => {
     await user.type(await screen.findByLabelText('Password'), 'nope')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong email or password')
+  })
+
+  it('signs in with one click as a demo persona, without a password', async () => {
+    let who: typeof CREDIT | null = null
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: who }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'POST /api/auth/dev-switch': () => { who = CREDIT; return json(200, CREDIT) },
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    const user = userEvent.setup()
+    // The normal form stays.
+    expect(await screen.findByLabelText('Password')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Sign in as Omar Faris (Credit officer)' }))
+    expect(await screen.findByText('Good day, Omar')).toBeInTheDocument()
+    const call = vi.mocked(fetch).mock.calls.map(([r]) => r as Request).find((r) => new URL(r.url).pathname === '/api/auth/dev-switch')!
+    expect(await call.clone().json()).toEqual({ user_id: CREDIT.id })
+  })
+
+  it('hands a blocked approval to the suggested reviewer and keeps the card in view', async () => {
+    let who = RM
+    window.history.replaceState(null, '', '/approvals')
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: who }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'POST /api/auth/dev-switch': () => { who = CREDIT; return json(200, CREDIT) },
+      'GET /api/approvals': () => json(200, [escalation(who === RM ? 'rm' : 'credit')]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: who === RM ? 0 : 1, pending_total: 1 }),
+      'POST /api/approvals/a1/resolve': () => json(200, {
+        ...escalation('credit'), status: 'APPROVED', reviewer_name: 'Omar Faris', resolved_at: '2026-11-26T11:00:00Z',
+        outcome: '1 alert moved to Investigating; call task created for Layla Rahman',
+      }),
+    })
+    const user = userEvent.setup()
+    const card = await screen.findByRole('article', { name: 'Escalate an early-warning alert: Dunes Freight' }, { timeout: 5000 })
+    expect(card).toHaveTextContent('Needs a credit officer to review.')
+    expect(within(card).queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+
+    await user.click(within(card).getByRole('button', { name: 'Review as Omar Faris (Credit officer)' }))
+    const again = await screen.findByRole('button', { name: 'Approve' })
+    expect(screen.getByText('Omar Faris')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/approvals')
+    expect(window.location.hash).toBe('#approval-a1')
+    expect(screen.getByRole('article', { name: 'Escalate an early-warning alert: Dunes Freight' })).toHaveFocus()
+
+    // The decision's outcome is announced politely.
+    await user.click(again)
+    await vi.waitFor(() =>
+      expect(screen.getAllByRole('status').some((s) => /1 alert moved to Investigating; call task created for Layla Rahman\./.test(s.textContent ?? ''))).toBe(true),
+    )
+  })
+
+  it('resets the demo after confirming, then starts again at home', async () => {
+    let resets = 0
+    window.history.replaceState(null, '', '/approvals')
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals': () => json(200, []),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 0, pending_total: 0 }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'POST /api/dev/reset': () => { resets += 1; return json(200, RM) },
+    })
+    const user = userEvent.setup()
+    const trigger = await screen.findByRole('button', { name: 'Reset demo data' })
+
+    // Cancel leaves everything as it was.
+    await user.click(trigger)
+    const dialog = screen.getByRole('dialog', { name: 'Reset demo data?' })
+    expect(dialog).toHaveTextContent('audit trail')
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+    expect(resets).toBe(0)
+
+    await user.click(trigger)
+    await user.click(within(screen.getByRole('dialog', { name: 'Reset demo data?' })).getByRole('button', { name: 'Wipe and re-seed' }))
+    expect(await screen.findByText('Good day, Layla')).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/')
+    expect(resets).toBe(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('still switches persona after a reset', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'GET /api/approvals/count': () => json(200, { pending_for_me: 0, pending_total: 0 }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'POST /api/dev/reset': () => json(200, RM),
+      'POST /api/auth/dev-switch': () => json(200, CREDIT),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Reset demo data' }))
+    await user.click(within(screen.getByRole('dialog', { name: 'Reset demo data?' })).getByRole('button', { name: 'Wipe and re-seed' }))
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    // The signed-in user stays observed after the cache is wiped, so the switch shows at once.
+    await user.selectOptions(await screen.findByLabelText('View as'), 'Credit officer — Omar Faris')
+    expect(await screen.findByText('Good day, Omar')).toBeInTheDocument()
+  })
+
+  it('says why a reset failed and keeps the dialog open', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM]),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+      'POST /api/dev/reset': () => json(409, { detail: 'An agent is still writing; try again in a moment' }),
+    })
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Reset demo data' }))
+    const dialog = screen.getByRole('dialog', { name: 'Reset demo data?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Wipe and re-seed' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('An agent is still writing')
+  })
+  it('takes the tour: switches to the step\'s persona and opens the deal drawer from the address', async () => {
+    let who: typeof RM | typeof CREDIT = CREDIT
+    const GULF = { ...ACCOUNT, id: 'c-gulf', legal_name: 'Gulf Spice Trading Company', trading_name: 'Gulf Spice' }
+    const DEAL = {
+      id: 'd-gulf', company_id: 'c-gulf', company_name: 'Gulf Spice', title: 'Working capital', product: 'MURABAHA',
+      requested_amount: '250000.00', currency: 'BHD', stage: 'CREDIT_UNDERWRITING', probability_pct: 60,
+      expected_close: null, owner_name: 'Layla Rahman', has_draft_cam: false,
+    }
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: who }),
+      'GET /api/info': () => json(200, DEV_INFO),
+      'GET /api/auth/personas': () => json(200, [RM, CREDIT]),
+      'POST /api/auth/dev-switch': () => { who = RM; return json(200, RM) },
+      'GET /api/dev/tour': () => json(200, { scan_run: true, escalations_resolved: true, cam_approved: false, kyb_approved: false, briefing_run: false }),
+      // Only Layla holds Gulf Spice, so the lookup must run after the switch.
+      'GET /api/accounts': () => json(200, who === RM ? [GULF] : []),
+      'GET /api/deals': () => json(200, who === RM ? [DEAL] : []),
+      'GET /api/deals/d-gulf': () => json(200, { ...DEAL, allowed_stages: [], checklist: [], checklist_complete: true }),
+    })
+    const user = userEvent.setup()
+    const tour = await screen.findByRole('region', { name: 'Demo tour' })
+    expect(tour).toHaveTextContent('2 of 5 steps done')
+    await within(tour).findByText('As Layla Rahman, then Omar Faris.')
+    await user.click(within(tour).getByRole('button', { name: 'Take me there: Draft a credit memo, as Layla Rahman' }))
+
+    expect(await screen.findByRole('dialog', { name: 'Gulf Spice' })).toBeInTheDocument()
+    expect(window.location.pathname + window.location.search).toBe('/deals?deal=d-gulf')
+    expect(screen.getByText('Layla Rahman', { selector: '.font-medium' })).toBeInTheDocument()
+    const call = vi.mocked(fetch).mock.calls.map(([r]) => r as Request).find((r) => new URL(r.url).pathname === '/api/auth/dev-switch')!
+    expect(await call.clone().json()).toEqual({ user_id: RM.id })
+
+    // Closing the drawer takes the deal out of the address.
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(window.location.search).toBe('')
   })
 })

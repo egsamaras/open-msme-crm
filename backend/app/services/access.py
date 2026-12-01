@@ -40,6 +40,15 @@ def can_see(user: User, company: Company) -> bool:
     return user.role != Role.RM or company.rm_id == user.id
 
 
+def can_see_run(user: User, run: AgentRun, account_rm_id: uuid.UUID | None) -> bool:
+    """Python twin of `visible_runs` for one run, given the RM of its account (if any)."""
+    if user.role != Role.RM:
+        return True
+    if run.company_id is None:
+        return run.triggered_by_id == user.id
+    return account_rm_id == user.id
+
+
 def can_hold(user: User | None, company: Company) -> bool:
     """Whether `user` may be given a task on the account: they exist, are active and may see it."""
     return user is not None and user.is_active and can_see(user, company)

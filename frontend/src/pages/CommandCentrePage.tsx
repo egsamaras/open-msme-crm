@@ -1,6 +1,8 @@
 import { Link } from 'react-router'
 import { useApprovalCount } from '@/api/agents'
 import { useMyTasks } from '@/api/queries'
+import { AddTaskButton } from '@/components/AddTaskForm'
+import { DemoTour } from '@/components/DemoTour'
 import { ScanPanel } from '@/components/ScanPanel'
 import { TaskList } from '@/components/TaskList'
 import type { User } from '@/api/client'
@@ -33,6 +35,7 @@ export function CommandCentrePage({ user }: { user: User }) {
   return (
     <>
       <PageHeader title={`Good day, ${first}`} description={user.role === 'RM' ? 'Your portfolio at a glance.' : 'The whole bank at a glance.'} />
+      <DemoTour user={user} />
       {accounts.isPending ? (
         <Loading />
       ) : accounts.isError ? (
@@ -78,6 +81,9 @@ export function CommandCentrePage({ user }: { user: User }) {
           ) : (
             <TaskList tasks={tasks.data.filter((t) => t.status === 'OPEN')} />
           )}
+          <div className="mt-3">
+            <AddTaskButton />
+          </div>
         </Card>
         {SCAN_ROLES.has(user.role) ? (
           <ScanPanel />

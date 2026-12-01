@@ -1,0 +1,13 @@
+# e2e/ and playwright.config.ts stay: npm run build type-checks them (tsc -b).
+node_modules
+dist
+coverage
+playwright-report
+test-results
+shots.local.config.ts
+.env
+.env.*
+**/* 2
+**/* 2.*
+Dockerfile
+.dockerignore

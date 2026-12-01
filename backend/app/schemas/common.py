@@ -64,3 +64,15 @@ class AuditChainOut(BaseModel):
     ok: bool
     events_checked: int
     first_bad_seq: int | None
+
+
+class TourStatus(BaseModel):
+    """Development only: which steps of the README's five-minute tour have been done."""
+
+    scan_run: bool = Field(description="1. An early-warning portfolio scan has run")
+    escalations_resolved: bool = Field(
+        description="2. An EWS escalation was approved and none still waits"
+    )
+    cam_approved: bool = Field(description="3. A credit memo submission has been approved")
+    kyb_approved: bool = Field(description="4. A KYB record update was approved")
+    briefing_run: bool = Field(description="5. A briefing has been prepared")

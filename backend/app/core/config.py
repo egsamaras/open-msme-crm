@@ -2,7 +2,7 @@ from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEV_SECRET = "dev-only-change-me-0123456789abcdef0123456789"
@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     llm_base_url: str | None = None
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    # Mock mode only: wait this long before each fake model answer, so the live trace visibly
+    # streams in a demo. Tests, e2e and screenshots keep 0.
+    mock_llm_latency_ms: int = Field(default=0, ge=0)
 
     default_currency: str = "BHD"
     ubo_threshold_pct: Decimal = Decimal("25")

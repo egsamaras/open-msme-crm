@@ -8,6 +8,7 @@ os.environ["DATABASE_URL"] = TEST_DB
 os.environ["CHECKPOINT_DATABASE_URL"] = TEST_DB.replace("+asyncpg", "")
 os.environ["ENVIRONMENT"] = "development"
 os.environ["LLM_PROVIDER"] = "mock"
+os.environ["MOCK_LLM_LATENCY_MS"] = "0"  # never pace tests, whatever .env says
 
 import asyncio  # noqa: E402
 from collections.abc import AsyncIterator  # noqa: E402

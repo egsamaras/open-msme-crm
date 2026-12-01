@@ -12,8 +12,11 @@ export type TaskIn = Schemas['TaskIn']
 export type Deal = Schemas['DealOut']
 export type DealDetail = Schemas['DealDetail']
 export type DealPatch = Schemas['DealPatch']
+export type DealIn = Schemas['DealIn']
+export type Product = DealIn['product']
 export type DealStage = Deal['stage']
 export type Ews = Schemas['EwsOut']
+export type OutboxMessage = Schemas['OutboxMessageOut']
 
 const path = (id: string) => ({ params: { path: { company_id: id } } })
 
@@ -49,6 +52,14 @@ export function useInteractions(id: string) {
   return useQuery({
     queryKey: ['accounts', id, 'interactions'],
     queryFn: async () => unwrap(await api.GET('/api/accounts/{company_id}/interactions', path(id))),
+  })
+}
+
+/** Simulated emails saved for an account by approved SEND_EMAIL proposals. Nothing was really sent. */
+export function useOutbox(id: string) {
+  return useQuery({
+    queryKey: ['accounts', id, 'outbox'],
+    queryFn: async () => unwrap(await api.GET('/api/outbox', { params: { query: { company_id: id } } })),
   })
 }
 
@@ -113,6 +124,18 @@ export function useDeal(id: string | null) {
     queryKey: ['deals', id],
     queryFn: async () => unwrap(await api.GET('/api/deals/{deal_id}', { params: { path: { deal_id: id! } } })),
     enabled: id !== null,
+  })
+}
+
+/** Open a deal (RMs only; it starts as a lead). The new deal is cached so its drawer opens at once. */
+export function useCreateDeal() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: async (body: DealIn) => unwrap(await api.POST('/api/deals', { body })),
+    onSuccess: (deal) => {
+      qc.setQueryData(['deals', deal.id], deal)
+      void qc.invalidateQueries({ queryKey: ['deals'] })
+    },
   })
 }
 

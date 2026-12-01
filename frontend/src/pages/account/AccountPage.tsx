@@ -1,6 +1,5 @@
 import { ArrowLeft } from 'lucide-react'
-import { useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
 import { useAccount, useDocuments, useInteractions } from '@/api/queries'
 import { BriefingButton } from '@/components/BriefingPanel'
 import { Tabs } from '@/components/Tabs'
@@ -8,13 +7,19 @@ import { Badge, ErrorState, Loading } from '@/components/ui'
 import { formatDate, formatMoney, titleCase } from '@/lib/format'
 import { DocumentsTab, EwsTab, FacilitiesTab, FinancialsTab, InteractionsTab, OverviewTab } from './sections'
 
-type TabKey = 'overview' | 'facilities' | 'financials' | 'documents' | 'interactions' | 'ews'
+const TAB_KEYS = ['overview', 'facilities', 'financials', 'documents', 'interactions', 'ews'] as const
+type TabKey = (typeof TAB_KEYS)[number]
+const isTab = (v: string | null): v is TabKey => TAB_KEYS.includes(v as TabKey)
 
 const KYB_TONE = { VERIFIED: 'good', PENDING_RENEWAL: 'warn', FLAGGED: 'bad' } as const
 
 export function AccountPage() {
   const { id = '' } = useParams()
-  const [tab, setTab] = useState<TabKey>('overview')
+  // The open tab lives in the address (?tab=interactions), so other pages can link straight to it.
+  const [params, setParams] = useSearchParams()
+  const requested = params.get('tab')
+  const tab: TabKey = isTab(requested) ? requested : 'overview'
+  const setTab = (key: TabKey) => setParams(key === 'overview' ? {} : { tab: key }, { replace: true })
   const account = useAccount(id)
   const docs = useDocuments(id)
   const interactions = useInteractions(id)

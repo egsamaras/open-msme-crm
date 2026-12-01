@@ -1,0 +1,16 @@
+# Only pyproject.toml, uv.lock, alembic.ini, migrations/, app/ and the entrypoint go in the image.
+.venv
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+tests
+.env
+.env.*
+**/* 2
+**/* 2.*
+Dockerfile
+.dockerignore

@@ -47,6 +47,22 @@ def get_checkpointer() -> AsyncPostgresSaver:
     return _saver
 
 
+async def clear_checkpoints() -> None:
+    """Delete every saved thread (development demo reset only). Keeps `checkpoint_migrations`, so
+    `setup()` doesn't try to re-create the tables."""
+    if _pool is None:
+        raise RuntimeError("Checkpointer not opened; it is opened in the FastAPI lifespan")
+    async with _pool.connection() as conn:
+        rows = await conn.execute(
+            "SELECT tablename FROM pg_tables WHERE schemaname = %s"
+            " AND tablename <> 'checkpoint_migrations'",
+            (SCHEMA,),
+        )
+        tables = [f'{SCHEMA}."{r["tablename"]}"' for r in await rows.fetchall()]
+        if tables:
+            await conn.execute(f"TRUNCATE {', '.join(tables)}")
+
+
 async def close_checkpointer() -> None:
     global _pool, _saver
     if _pool is not None:

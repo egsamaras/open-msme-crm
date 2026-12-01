@@ -277,16 +277,26 @@ them a credit-decision task; if the deal moved while the memo waited, it's left 
 
 1. **Command centre** (`/`) — KPIs over the accounts the user can see (accounts and markets, average
    utilisation, KYB attention, open EWS alerts), a "proposals need your approval" banner linking to
-   the queue when any wait for them, and the user's open tasks. RMs, credit officers and admins also
+   the queue when any wait for them, and the user's open tasks with "add task" (a manual task on any
+   account the user can see, assigned to them; `POST /api/tasks`). RMs, credit officers and admins also
    get "run portfolio scan" with live progress; compliance gets a pointer to their approvals queue and
    the audit trail instead. Upcoming document expiries are not here: they show on the account's
    documents tab, as `DOC_EXPIRY` alerts on the Risk radar, and, for compliance, in a "Next expiry"
-   column on the Accounts list.
+   column on the Accounts list. In development only, a **demo tour** card above the KPIs lists the
+   README's five-minute tour with each step's progress (`GET /api/dev/tour`, read from the agent
+   runs and decided approvals, across all personas) and a "take me there" button per leg that
+   switches to the step's persona and opens its page; it can be hidden (remembered per browser) and
+   renders nothing when the route answers 404.
 2. **Accounts** (`/accounts`, `/accounts/:id`) — searchable list; 360° view with tabs (overview,
    facilities and utilisation, financials with charts, owners and documents, interactions, EWS
-   history) and a slide-over co-pilot panel for briefings.
-3. **Pipeline** (`/deals`) — kanban and table views, deal drawer with document checklist and
-   "draft credit memo". The checklist has a row per required document type. The trade licence and
+   history) and a slide-over co-pilot panel for briefings. The open tab is in the address
+   (`?tab=interactions`). The interactions tab also lists the account's simulated emails (the
+   outbox, `GET /api/outbox?company_id=`), newest first, each marked `SIMULATED` and expandable to
+   its recipient and body; `#outbox-<id>` opens and scrolls to one.
+3. **Pipeline** (`/deals`) — kanban and table views, deal drawer (its deal in the address,
+   `?deal=<id>`) with document checklist and "draft credit memo". RMs get "new deal": a dialog for
+   account, title, product, requested amount (a decimal string, never a float) and optional expected
+   close; the deal starts as a lead owned by the RM (`POST /api/deals`) and opens in the drawer. The checklist has a row per required document type. The trade licence and
    CR certificate rows show the document in force (4.1), `EXPIRED` once its date has passed, and
    note the newest pending or rejected upload added after it (`newer_upload`: "Renewal uploaded,
    waiting for its check" or "A newer upload was rejected"). With none in force, and for the other
@@ -294,7 +304,12 @@ them a credit-decision task; if the deal moved while the memo waited, it's left 
    these rows.
 4. **Risk radar** (`/risk`) — EWS table by severity, the metric values that fired, resolution.
 5. **Approvals and audit** (`/approvals`, `/audit`) — proposed action with edit / approve / reject;
-   an inspection drawer showing the run's node trace, tool inputs/outputs and cited records; audit log
+   a card the user can't decide says why (`review_blocker`). In development it also offers
+   "review as <name> (<role>)" for a `suggested_reviewer` (active, can see the account, not the
+   initiator, passes four-eyes), which switches persona and brings the same card back into view.
+   Each decided card, and a status line after each decision, says in one server-worded sentence what
+   the decision did (`outcome`, no LLM), with a link to the simulated email when one was saved
+   (`outbox_message_id`); an inspection drawer showing the run's node trace, tool inputs/outputs and cited records; audit log
    with hash-chain verification status.
 
 Every view handles loading, empty and error states.
@@ -345,9 +360,18 @@ Each phase ends with all checks in CLAUDE.md green and a short summary, then sto
 
 All settings come from environment variables via `pydantic-settings`; `.env.example` lists every one.
 Key ones: `ENVIRONMENT`, `DATABASE_URL`, `CHECKPOINT_DATABASE_URL`, `JWT_SECRET`,
-`LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible`), `LLM_MODEL`, `LLM_BASE_URL`,
+`LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible`), `MOCK_LLM_LATENCY_MS` (mock pacing for
+demos, default 0), `LLM_MODEL`, `LLM_BASE_URL`,
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEFAULT_CURRENCY`, `UBO_THRESHOLD_PCT`,
 `KYB_MAX_VALIDITY_YEARS`, EWS thresholds.
+
+Development only (`ENVIRONMENT=development`; every one answers 404 otherwise): one-click sign-in
+as a seeded persona on the login page (`GET /api/auth/personas`, `POST /api/auth/dev-switch`,
+audited), the "View as" switcher, "reset demo data" in the header (`POST /api/dev/reset`: empties
+every `public` table but `alembic_version`, clears the LangGraph threads and seeds again, keeping
+the caller signed in), the demo tour (`GET /api/dev/tour`) and "review as" on approvals.
+`docker compose --profile demo up -d --build` runs the whole app this way, with the mock LLM and
+`MOCK_LLM_LATENCY_MS=700`, against its own `crm_demo` database.
 
 ---
 

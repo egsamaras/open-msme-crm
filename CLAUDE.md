@@ -8,7 +8,22 @@ read the relevant section before starting work.
 
 ```bash
 docker compose up -d db                     # Postgres 16 on localhost:5432 (+ crm_test database)
+docker compose --profile demo up -d --build # whole app on http://localhost:${DEMO_PORT:-8080}
+docker compose --profile demo down          # stop the demo, keep its data
+docker compose --profile demo logs -f api   # entrypoint and API logs
 ```
+
+The `demo` profile (`backend/Dockerfile`, `frontend/Dockerfile` + `frontend/nginx.conf`) runs the
+API in development mode with the mock LLM against its own `crm_demo` database (the entrypoint runs
+`python -m app.db.create`, `alembic upgrade head` and `python -m app.db.seed --if-empty`, so a
+restart keeps changes); ports are bound to 127.0.0.1 because development mode signs anyone in
+without a password; nginx proxies `/api` and must keep
+`/api/agent-runs/{id}/stream` unbuffered. A demo shape, not a deployment. A new SSE path needs its
+own unbuffered location there. `down -v` deletes the shared `pgdata` volume, so it wipes `crm` and
+`crm_test` too; to start only the demo over, use **Reset demo data** in the app. The
+`.dockerignore` files keep `.venv`, `node_modules`, `.env*`, tests and iCloud conflict copies
+(`* 2`, `* 2.*`) out of the build context; the frontend keeps `e2e/` because `npm run build`
+type-checks it.
 
 Backend tests need that container running: they rebuild `crm_test` from the migrations each run.
 
@@ -39,7 +54,8 @@ npm run screenshots                         # regenerate docs/screenshots from a
 E2E specs live in `frontend/e2e/`, run one at a time in file order on a shared, freshly reset
 database. Find elements by role and accessible name (approval cards are `article`s named
 "<action>: <account>"), not by CSS classes; a UI change that breaks a role or name is a real
-accessibility regression too.
+accessibility regression too. `07-demo-helpers.spec.ts` presses **Reset demo data** (start and end),
+so keep it the last numbered spec.
 
 ## Rules that are easy to get wrong
 
@@ -80,6 +96,15 @@ accessibility regression too.
 - **RBAC on the server** via `Depends(require_roles(...))`. Frontend role checks are cosmetic only.
 - **Mock mode (`LLM_PROVIDER=mock`) runs the real graphs**, checkpointer and interrupts; only the LLM
   call is faked. Tests always use mock mode. Every LLM task needs a `@mock_handler` in its graph module.
+  `MOCK_LLM_LATENCY_MS` (default 0) pauses each mock answer so a demo's live trace visibly streams;
+  tests, e2e and screenshots keep 0 (`conftest.py` and `playwright.config.ts` pin it).
+- **Development-only routes** (`/api/auth/personas`, `/api/auth/dev-switch`, `/api/dev/*`) answer 404
+  unless `ENVIRONMENT=development`, even to signed-out callers (`/api/dev/*` checks it in a
+  router-level dependency, before authentication). The login page's one-click "Sign in as …" buttons and the
+  approvals "Review as …" hand-off use `dev-switch` (audited, no password); `suggested_reviewer` is
+  only filled in development. `POST /api/dev/reset` truncates every `public` table but
+  `alembic_version` (lifting the audit TRUNCATE trigger only inside its own transaction), clears the
+  LangGraph threads and re-seeds in-process (409 while any run is still `RUNNING`); `GET /api/dev/tour` reports the README tour's progress.
 - **Graphs publish their output under `result`** in state; the runtime saves it to `AgentRun.result`
   whenever a run pauses or ends. Child threads (the EWS reviews) are separate runs with
   `parent_run_id`, executed after the parent finishes, never inside a parent node.

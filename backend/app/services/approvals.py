@@ -1,7 +1,11 @@
 """Who may review an approval item (SPEC 4.1, rule 2)."""
 
-from app.models import ApprovalItem, User
+import uuid
+from collections.abc import Iterable
+
+from app.models import AgentRun, ApprovalItem, User
 from app.models.enums import FOUR_EYES_ROLES, ApprovalStatus, Role
+from app.services.access import can_see_run
 
 ROUTINE_ROLES = frozenset({Role.RM, Role.ADMIN})
 
@@ -31,4 +35,39 @@ def review_blocker(item: ApprovalItem, user: User) -> str | None:
         return f"Needs a {' or '.join(names)} to review."
     if is_four_eyes(item) and item.initiator_id == user.id:
         return "Four-eyes rule: you started this run, so someone else must review it."
+    return None
+
+
+def reviewer_role(item: ApprovalItem) -> Role | None:
+    """The role a reviewer needs besides admin (who may review anything), or None if any role
+    may."""
+    roles = [r for r in required_roles(item) if r != Role.ADMIN]
+    return roles[0] if len(roles) == 1 else None
+
+
+def suggest_reviewer(
+    item: ApprovalItem,
+    run: AgentRun,
+    account_rm_id: uuid.UUID | None,
+    user: User,
+    users: Iterable[User],
+) -> User | None:
+    """Someone else who could review `item` now: active, sees the account, isn't `user` (nor, for
+    four-eyes items, the run's initiator), and passes `review_blocker`. The account's RM first,
+    then the specific role before admin, then by name, so the answer is stable."""
+    excluded: set[uuid.UUID | None] = {user.id}
+    if is_four_eyes(item):
+        excluded |= {item.initiator_id, run.triggered_by_id}
+    candidates = sorted(
+        users,
+        key=lambda u: (u.id != account_rm_id, u.role == Role.ADMIN, u.full_name, str(u.id)),
+    )
+    for candidate in candidates:
+        if (
+            candidate.is_active
+            and candidate.id not in excluded
+            and can_see_run(candidate, run, account_rm_id)
+            and review_blocker(item, candidate) is None
+        ):
+            return candidate
     return None

@@ -15,20 +15,28 @@ from app.agents.actions import edit_error, payload_schema
 from app.api.deps import CurrentUser, SessionDep, require_roles
 from app.core.config import get_settings
 from app.db.session import get_sessionmaker
-from app.models import AgentRun, ApprovalItem, AuditEvent, Company, User
+from app.models import AgentRun, ApprovalItem, AuditEvent, Company, OutboxMessage, User
 from app.models.base import utcnow
-from app.models.enums import AgentRunStatus, ApprovalStatus, Role
+from app.models.enums import AgentRunStatus, ApprovalStatus, OutboxStatus, Role
 from app.schemas.agents import (
     AgentRunDetail,
     AgentRunSummary,
     ApprovalCount,
     ApprovalOut,
     AuditEventOut,
+    OutboxMessageOut,
     ResolveIn,
+    SuggestedReviewer,
 )
-from app.services import audit
-from app.services.access import account_or_404, visible_runs
-from app.services.approvals import is_four_eyes, required_roles, review_blocker
+from app.services import audit, outcomes
+from app.services.access import account_or_404, visible_accounts, visible_runs
+from app.services.approvals import (
+    is_four_eyes,
+    required_roles,
+    review_blocker,
+    reviewer_role,
+    suggest_reviewer,
+)
 from app.services.records import describe_records
 
 router = APIRouter(tags=["agents"])
@@ -65,6 +73,7 @@ def _approvals_query() -> Any:
             ApprovalItem,
             AgentRun,
             Company.trading_name,
+            Company.rm_id,
             Initiator.full_name,
             Reviewer.full_name,
             Trigger.full_name,
@@ -77,29 +86,62 @@ def _approvals_query() -> Any:
     )
 
 
-def _approval_out(row: Any, user: User) -> ApprovalOut:
-    item, run, company_name, initiator, reviewer, trigger = row
-    blocker = review_blocker(item, user)
-    return ApprovalOut(
-        id=item.id,
-        action_type=item.action_type,
-        status=item.status,
-        proposed_payload=item.proposed_payload,
-        edited_payload=item.edited_payload,
-        company_id=run.company_id,
-        company_name=company_name,
-        initiator_id=item.initiator_id,
-        initiator_name=initiator,
-        reviewer_name=reviewer,
-        review_note=item.review_note,
-        created_at=item.created_at,
-        resolved_at=item.resolved_at,
-        required_roles=sorted(required_roles(item)),
-        four_eyes=is_four_eyes(item),
-        can_review=blocker is None,
-        review_blocker=blocker,
-        run=_run_summary(run, company_name, trigger),
+async def _approvals_out(session: SessionDep, rows: list[Any], user: User) -> list[ApprovalOut]:
+    """Build the cards with a fixed number of queries, however many rows there are."""
+    decided = [r[0].id for r in rows if r[0].status != ApprovalStatus.PENDING]
+    results = await outcomes.applied_results(session, decided)
+    holders = await outcomes.task_holders(
+        session, {t for result in results.values() for t in outcomes.task_ids(result)}
     )
+    blockers = {r[0].id: review_blocker(r[0], user) for r in rows}
+    # The hand-off hint feeds the persona switch, so it exists only in development.
+    hint = any(r[0].status == ApprovalStatus.PENDING and blockers[r[0].id] for r in rows)
+    staff = list(await session.scalars(select(User))) if hint and get_settings().is_dev else []
+
+    out = []
+    for item, run, company_name, rm_id, initiator, reviewer, trigger in rows:
+        blocker = blockers[item.id]
+        suggested = (
+            suggest_reviewer(item, run, rm_id, user, staff)
+            if staff and blocker and item.status == ApprovalStatus.PENDING
+            else None
+        )
+        result = results.get(item.id)
+        out.append(
+            ApprovalOut(
+                id=item.id,
+                action_type=item.action_type,
+                status=item.status,
+                proposed_payload=item.proposed_payload,
+                edited_payload=item.edited_payload,
+                company_id=run.company_id,
+                company_name=company_name,
+                initiator_id=item.initiator_id,
+                initiator_name=initiator,
+                reviewer_name=reviewer,
+                review_note=item.review_note,
+                created_at=item.created_at,
+                resolved_at=item.resolved_at,
+                required_roles=sorted(required_roles(item)),
+                four_eyes=is_four_eyes(item),
+                can_review=blocker is None,
+                review_blocker=blocker,
+                reviewer_role=reviewer_role(item),
+                suggested_reviewer=(
+                    SuggestedReviewer(
+                        id=suggested.id, full_name=suggested.full_name, role=suggested.role
+                    )
+                    if suggested
+                    else None
+                ),
+                outcome=outcomes.describe(
+                    item.action_type, item.status, result, reviewer_name=reviewer, holders=holders
+                ),
+                outbox_message_id=outcomes.outbox_message_id(item.action_type, result),
+                run=_run_summary(run, company_name, trigger),
+            )
+        )
+    return out
 
 
 async def _load_approval(session: SessionDep, approval_id: uuid.UUID, user: User) -> ApprovalOut:
@@ -110,7 +152,7 @@ async def _load_approval(session: SessionDep, approval_id: uuid.UUID, user: User
     ).first()
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such approval item")
-    return _approval_out(row, user)
+    return (await _approvals_out(session, [row], user))[0]
 
 
 # ---------- approvals ----------
@@ -133,8 +175,8 @@ async def list_approvals(
         stmt = stmt.where(ApprovalItem.status == ApprovalStatus.PENDING)
     elif state == "resolved":
         stmt = stmt.where(ApprovalItem.status != ApprovalStatus.PENDING)
-    rows = (await session.execute(stmt)).all()
-    return [_approval_out(r, user) for r in rows]
+    rows = list((await session.execute(stmt)).all())
+    return await _approvals_out(session, rows, user)
 
 
 @router.get("/api/approvals/count", response_model=ApprovalCount)
@@ -227,7 +269,46 @@ async def resolve_approval(
     await session.refresh(user)
     # Access was checked under the row lock; the answer stands even if the account moved since.
     row = (await session.execute(_approvals_query().where(ApprovalItem.id == approval_id))).one()
-    return _approval_out(row, user)
+    return (await _approvals_out(session, [row], user))[0]
+
+
+# ---------- outbox ----------
+
+
+@router.get("/api/outbox", response_model=list[OutboxMessageOut])
+async def list_outbox(
+    session: SessionDep,
+    user: CurrentUser,
+    company_id: uuid.UUID | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[OutboxMessageOut]:
+    """Simulated emails on accounts you can see, newest first. Nothing here was really sent."""
+    stmt = (
+        select(OutboxMessage, Company.trading_name)
+        .outerjoin(Company, Company.id == OutboxMessage.company_id)
+        .where(
+            OutboxMessage.status == OutboxStatus.SIMULATED,
+            visible_accounts(user, OutboxMessage.company_id),
+        )
+        .order_by(OutboxMessage.created_at.desc(), OutboxMessage.id)
+        .limit(limit)
+    )
+    if company_id:
+        stmt = stmt.where(OutboxMessage.company_id == company_id)
+    return [
+        OutboxMessageOut(
+            id=m.id,
+            company_id=m.company_id,
+            company_name=name,
+            recipient=m.to_address,
+            subject=m.subject,
+            body=m.body,
+            status=m.status,
+            created_at=m.created_at,
+            approval_item_id=m.approval_item_id,
+        )
+        for m, name in (await session.execute(stmt)).all()
+    ]
 
 
 # ---------- agent runs ----------
@@ -306,7 +387,7 @@ async def stream_run(
 
     async def events() -> AsyncIterator[dict[str, str]]:
         sent = 0
-        for _ in range(600):  # stop after ~5 minutes regardless
+        for _ in range(1200):  # stop after ~5 minutes regardless
             async with get_sessionmaker()() as s:
                 # Check access on every poll: the account may change hands, or the user be
                 # deactivated, while the stream is open.
@@ -327,7 +408,7 @@ async def stream_run(
                 return
             if await request.is_disconnected():
                 return
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.25)
 
     return EventSourceResponse(events())
 

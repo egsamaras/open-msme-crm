@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { approvalCard, goTo, signIn, viewAs } from './helpers'
+import { approvalCard, goTo, signIn } from './helpers'
 
 test('scan the portfolio, approve outreach and an escalation, resolve an alert', async ({ page }) => {
   await signIn(page, 'rm@demo.local')
@@ -24,18 +24,31 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   await email.getByLabel('Subject').fill('Quick catch-up this week?')
   await email.getByRole('button', { name: 'Approve with my edits' }).click()
   await expect(email).toHaveCount(0)
+  await expect(page.getByRole('status').filter({ hasText: 'Simulated email saved to the outbox.' })).toBeVisible()
 
   // The RM can't approve an escalation: four-eyes needs a credit officer.
   const escalation = approvalCard(page, 'Escalate an early-warning alert', 'Dunes Freight')
   await expect(escalation).toContainText('Needs a credit officer to review.')
   await expect(escalation.getByRole('button', { name: 'Approve' })).toHaveCount(0)
 
-  await viewAs(page, 'credit')
+  // In development the card offers the hand-off: become the suggested reviewer, stay on the card.
+  await escalation.getByRole('button', { name: 'Review as Omar Faris (Credit officer)' }).click()
+  await expect(page.getByText('Omar Faris', { exact: true }).first()).toBeVisible()
+  await expect(escalation).toBeInViewport()
   await escalation.getByRole('button', { name: 'Approve' }).click()
   await expect(escalation).toHaveCount(0)
+  await expect(page.getByRole('status').filter({ hasText: 'moved to Investigating; call task created for Layla Rahman.' })).toBeVisible()
   await page.getByRole('tab', { name: 'Decided' }).click()
   await expect(approvalCard(page, 'Escalate an early-warning alert', 'Dunes Freight')).toContainText('Approved by Omar Faris')
-  await expect(approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')).toContainText('Edited and approved by Layla Rahman')
+  const sent = approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')
+  await expect(sent).toContainText('Edited and approved by Layla Rahman')
+
+  // The approved email's simulated copy, opened on the account's Interactions tab.
+  await sent.getByRole('link', { name: 'View simulated email' }).click()
+  await expect(page.getByRole('tab', { name: /^Interactions/ })).toHaveAttribute('aria-selected', 'true')
+  const outbox = page.getByRole('region', { name: 'Simulated emails' })
+  await expect(outbox.getByRole('button', { name: 'Quick catch-up this week?' })).toHaveAttribute('aria-expanded', 'true')
+  await expect(outbox.getByText('SIMULATED', { exact: true })).toBeVisible()
 
   // Back on the radar: Dunes is under investigation; resolve Oasis with a note.
   await goTo(page, 'Risk radar')

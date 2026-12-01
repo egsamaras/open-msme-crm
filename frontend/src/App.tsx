@@ -1,7 +1,7 @@
 import { createBrowserRouter, RouterProvider } from 'react-router'
 import { lazy, Suspense, useMemo, type ReactNode } from 'react'
 import type { User } from '@/api/client'
-import { useMe } from '@/auth'
+import { useMe, useResetCount } from '@/auth'
 import { Layout } from '@/components/Layout'
 import { ErrorState, Loading } from '@/components/ui'
 import { AccountsPage } from '@/pages/AccountsPage'
@@ -47,8 +47,10 @@ function buildRouter(user: User) {
 function SignedIn({ user }: { user: User }) {
   // Rebuild routes when the persona changes, so role-specific pages update. The key remounts the
   // pages, so none of the previous persona's rows, counts or scan steps stay while new data loads.
+  // A demo reset bumps the count, which remounts them in the same way.
+  const resets = useResetCount()
   const router = useMemo(() => buildRouter(user), [user])
-  return <RouterProvider key={user.id} router={router} />
+  return <RouterProvider key={`${user.id}:${resets}`} router={router} />
 }
 
 export default function App() {

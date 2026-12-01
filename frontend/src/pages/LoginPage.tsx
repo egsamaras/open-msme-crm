@@ -1,12 +1,49 @@
 import { useState, type FormEvent } from 'react'
-import { useAppInfo, useLogin } from '@/auth'
+import { useAppInfo, useLogin, usePersonas, useSwitchPersona } from '@/auth'
+import { ROLE_LABEL } from '@/lib/format'
 
-const DEMO_ACCOUNTS = [
-  ['rm@demo.local', 'Relationship manager'],
-  ['rm2@demo.local', 'Relationship manager (other accounts)'],
-  ['credit@demo.local', 'Credit officer'],
-  ['compliance@demo.local', 'Compliance officer'],
-] as const
+/** Development only: one click signs in as a seeded persona, with no password (audited). */
+function DemoPersonas() {
+  const personas = usePersonas(true)
+  const switchPersona = useSwitchPersona()
+  return (
+    <section aria-labelledby="demo-personas" className="mt-6 rounded-lg bg-slate-50 p-3 text-sm">
+      <h2 id="demo-personas" className="text-xs font-medium text-slate-600">Demo personas (development only)</h2>
+      {personas.isPending ? (
+        <p role="status" className="mt-2 text-xs text-slate-500">Loading demo personas…</p>
+      ) : personas.isError ? (
+        <div role="alert" className="mt-2 text-xs text-rose-700">
+          Couldn't load the demo personas.{' '}
+          <button type="button" className="underline" onClick={() => void personas.refetch()}>Try again</button>
+        </div>
+      ) : personas.data.length === 0 ? (
+        <p className="mt-2 text-xs text-slate-500">No demo personas yet. Seed the database first.</p>
+      ) : (
+        <ul className="mt-2 space-y-1.5">
+          {personas.data.map((p) => (
+            <li key={p.id}>
+              <button
+                type="button"
+                disabled={switchPersona.isPending}
+                onClick={() => switchPersona.mutate(p.id)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-left hover:bg-slate-100 disabled:opacity-60"
+              >
+                Sign in as {p.full_name} ({ROLE_LABEL[p.role]})
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {switchPersona.isError && (
+        <p role="alert" className="mt-2 text-xs text-rose-700">{switchPersona.error.message}</p>
+      )}
+      <p className="mt-3 text-xs text-slate-500">
+        Or use the form: rm@demo.local, rm2@demo.local, credit@demo.local or compliance@demo.local, password from
+        SEED_PASSWORD (default demo1234).
+      </p>
+    </section>
+  )
+}
 
 export function LoginPage() {
   const info = useAppInfo()
@@ -68,21 +105,7 @@ export function LoginPage() {
           </button>
         </form>
 
-        {info.data?.environment === 'development' && (
-          <div className="mt-6 rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
-            <p className="font-medium">Demo accounts (password from SEED_PASSWORD, default demo1234)</p>
-            <ul className="mt-1 space-y-0.5">
-              {DEMO_ACCOUNTS.map(([e, label]) => (
-                <li key={e}>
-                  <button type="button" className="underline" onClick={() => setEmail(e)}>
-                    {e}
-                  </button>{' '}
-                  — {label}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        {info.data?.dev_persona_switch && <DemoPersonas />}
       </div>
     </div>
   )

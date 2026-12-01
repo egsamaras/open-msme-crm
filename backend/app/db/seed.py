@@ -12,11 +12,13 @@ All companies and people are invented.
 
 import asyncio
 import random
+import sys
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -569,12 +571,15 @@ async def seed(session: AsyncSession, today: date | None = None) -> int:
     return len(rows)
 
 
-async def main() -> None:
+async def main(if_empty: bool = False) -> None:
     async with get_sessionmaker()() as session:
-        n = await seed(session)
+        if if_empty and await session.scalar(select(func.count()).select_from(User)):
+            print("Users already exist; not seeding (--if-empty).")
+        else:
+            n = await seed(session)
+            print(f"Seeded {n} rows (idempotent).")
     await dispose_engine()
-    print(f"Seeded {n} rows (idempotent).")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(if_empty="--if-empty" in sys.argv[1:]))

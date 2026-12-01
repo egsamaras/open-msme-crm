@@ -7,6 +7,7 @@ the latter works with any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio, a
 is how you keep data in-house.
 """
 
+import asyncio
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -56,12 +57,17 @@ def mock_handler(task: str) -> Callable[[MockHandler], MockHandler]:
 class MockProvider:
     name = "mock"
 
+    def __init__(self, latency_ms: int = 0) -> None:
+        self._latency_ms = latency_ms
+
     async def structured(
         self, *, task: str, system: str, prompt: str, schema: type[T], context: dict[str, Any]
     ) -> LLMResult:
         if task not in _MOCK_HANDLERS:
             raise LookupError(f"No mock handler registered for task {task!r}")
         start = time.perf_counter()
+        if self._latency_ms > 0:  # MOCK_LLM_LATENCY_MS: pace the demo like a real model
+            await asyncio.sleep(self._latency_ms / 1000)
         output = schema.model_validate(_MOCK_HANDLERS[task](context).model_dump())
         return LLMResult(
             output=output,
@@ -103,7 +109,7 @@ class ChatModelProvider:
 
 def build_provider(s: Settings) -> LLMProvider:
     if s.llm_provider == "mock":
-        return MockProvider()
+        return MockProvider(latency_ms=s.mock_llm_latency_ms)
     if s.llm_provider == "anthropic":
         from langchain_anthropic import ChatAnthropic
 

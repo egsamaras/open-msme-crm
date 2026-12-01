@@ -1,6 +1,8 @@
 import { KanbanSquare, Table2 } from 'lucide-react'
 import { useState } from 'react'
+import { useSearchParams } from 'react-router'
 import { useDeals, type Deal, type DealStage } from '@/api/queries'
+import { NewDealButton } from '@/components/NewDealDialog'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { formatDate, formatMoney, PRODUCT_LABEL, STAGE_LABEL } from '@/lib/format'
@@ -90,7 +92,10 @@ function DealTable({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => v
 
 export function PipelinePage() {
   const [view, setView] = useState<'board' | 'table'>('board')
-  const [openId, setOpenId] = useState<string | null>(null)
+  // The open deal lives in the address (?deal=<id>), so other pages can link straight to its drawer.
+  const [params, setParams] = useSearchParams()
+  const openId = params.get('deal')
+  const setOpenId = (id: string | null) => setParams(id ? { deal: id } : {}, { replace: true })
   const deals = useDeals()
 
   const toggle = (
@@ -115,7 +120,13 @@ export function PipelinePage() {
       <PageHeader
         title="Pipeline"
         description={`Origination from lead to disbursement.${lost ? ` ${lost} lost ${lost === 1 ? 'deal is' : 'deals are'} in the table view.` : ''}`}
-        actions={toggle}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {toggle}
+            {/* The new deal opens in the drawer straight away. */}
+            <NewDealButton onCreated={(deal) => setOpenId(deal.id)} />
+          </div>
+        }
       />
       {deals.isPending ? (
         <Loading label="Loading pipeline…" />

@@ -657,6 +657,31 @@
             ],
             "title": "Initiator Name"
           },
+          "outbox_message_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The simulated email an approved SEND_EMAIL saved",
+            "title": "Outbox Message Id"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the decision did, for a decided item",
+            "title": "Outcome"
+          },
           "proposed_payload": {
             "additionalProperties": true,
             "title": "Proposed Payload",
@@ -715,11 +740,33 @@
             ],
             "title": "Reviewer Name"
           },
+          "reviewer_role": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Role"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The role a reviewer needs besides admin; null if any role may"
+          },
           "run": {
             "$ref": "#/components/schemas/AgentRunSummary"
           },
           "status": {
             "$ref": "#/components/schemas/ApprovalStatus"
+          },
+          "suggested_reviewer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SuggestedReviewer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Development only: someone who could review this pending item when you can't (for the persona switch); null otherwise"
           }
         },
         "required": [
@@ -2114,6 +2161,90 @@
         "title": "NewerUpload",
         "type": "object"
       },
+      "OutboxMessageOut": {
+        "properties": {
+          "approval_item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Item Id"
+          },
+          "body": {
+            "title": "Body",
+            "type": "string"
+          },
+          "company_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Id"
+          },
+          "company_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Company Name"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "recipient": {
+            "title": "Recipient",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OutboxStatus"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "company_id",
+          "company_name",
+          "recipient",
+          "subject",
+          "body",
+          "status",
+          "created_at",
+          "approval_item_id"
+        ],
+        "title": "OutboxMessageOut",
+        "type": "object"
+      },
+      "OutboxStatus": {
+        "enum": [
+          "SIMULATED"
+        ],
+        "title": "OutboxStatus",
+        "type": "string"
+      },
       "OwnerOut": {
         "properties": {
           "full_name": {
@@ -2411,6 +2542,29 @@
         "title": "SnapshotOut",
         "type": "object"
       },
+      "SuggestedReviewer": {
+        "properties": {
+          "full_name": {
+            "title": "Full Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          }
+        },
+        "required": [
+          "id",
+          "full_name",
+          "role"
+        ],
+        "title": "SuggestedReviewer",
+        "type": "object"
+      },
       "TaskIn": {
         "properties": {
           "assignee_id": {
@@ -2585,6 +2739,45 @@
         ],
         "title": "TaskStatus",
         "type": "string"
+      },
+      "TourStatus": {
+        "description": "Development only: which steps of the README's five-minute tour have been done.",
+        "properties": {
+          "briefing_run": {
+            "description": "5. A briefing has been prepared",
+            "title": "Briefing Run",
+            "type": "boolean"
+          },
+          "cam_approved": {
+            "description": "3. A credit memo submission has been approved",
+            "title": "Cam Approved",
+            "type": "boolean"
+          },
+          "escalations_resolved": {
+            "description": "2. An EWS escalation was approved and none still waits",
+            "title": "Escalations Resolved",
+            "type": "boolean"
+          },
+          "kyb_approved": {
+            "description": "4. A KYB record update was approved",
+            "title": "Kyb Approved",
+            "type": "boolean"
+          },
+          "scan_run": {
+            "description": "1. An early-warning portfolio scan has run",
+            "title": "Scan Run",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scan_run",
+          "escalations_resolved",
+          "cam_approved",
+          "kyb_approved",
+          "briefing_run"
+        ],
+        "title": "TourStatus",
+        "type": "object"
       },
       "UserOut": {
         "properties": {
@@ -4173,6 +4366,50 @@
         ]
       }
     },
+    "/api/dev/reset": {
+      "post": {
+        "description": "Development only: delete all data, agent runs, approvals and the audit trail, then seed\nagain. You stay signed in as the same persona, which this returns.",
+        "operationId": "reset_demo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Reset Demo",
+        "tags": [
+          "dev"
+        ]
+      }
+    },
+    "/api/dev/tour": {
+      "get": {
+        "description": "Development only: which steps of the README's five-minute tour have been done.",
+        "operationId": "tour_status",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TourStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Tour Status",
+        "tags": [
+          "dev"
+        ]
+      }
+    },
     "/api/documents/upload": {
       "post": {
         "description": "Store a document (pending) and start its KYB check. Its text is treated as untrusted.",
@@ -4404,6 +4641,73 @@
         "summary": "Info",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/outbox": {
+      "get": {
+        "description": "Simulated emails on accounts you can see, newest first. Nothing here was really sent.",
+        "operationId": "list_outbox",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OutboxMessageOut"
+                  },
+                  "title": "Response List Outbox",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Outbox",
+        "tags": [
+          "agents"
         ]
       }
     },
