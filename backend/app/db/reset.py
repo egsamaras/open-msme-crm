@@ -18,24 +18,12 @@ from alembic.config import Config
 from sqlalchemy.engine import make_url
 
 from app.core.config import get_settings
-
-
-def _plain_url(url: str, database: str | None = None) -> str:
-    u = make_url(url).set(drivername="postgresql")
-    if database is not None:
-        u = u.set(database=database)
-    return u.render_as_string(hide_password=False)
+from app.db.create import ensure_database, plain_url
 
 
 async def _recreate(url: str) -> None:
-    name = make_url(url).database
-    admin = await asyncpg.connect(_plain_url(url, "postgres"))
-    try:
-        if not await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):
-            await admin.execute(f'CREATE DATABASE "{name}"')
-    finally:
-        await admin.close()
-    conn = await asyncpg.connect(_plain_url(url))
+    await ensure_database(url)
+    conn = await asyncpg.connect(plain_url(url))
     try:
         await conn.execute(
             "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;"

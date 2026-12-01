@@ -1,14 +1,15 @@
-import { Eye, ShieldCheck, Users } from 'lucide-react'
-import { useId, useState, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { Eye, Mail, ShieldCheck, UserRoundCheck, Users } from 'lucide-react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { useApprovals, useResolveApproval, type Approval } from '@/api/agents'
+import { useSwitchPersona } from '@/auth'
 import { CamRatios } from '@/components/CamView'
 import { gradeTone, type Cam, type CamSection } from '@/lib/cam'
 import { InspectionDrawer } from '@/components/InspectionDrawer'
 import { RUN_TONE } from '@/lib/agents'
 import { Tabs } from '@/components/Tabs'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
-import { formatDate, titleCase } from '@/lib/format'
+import { formatDate, ROLE_LABEL, titleCase } from '@/lib/format'
 
 type Payload = Record<string, unknown>
 
@@ -159,8 +160,61 @@ function CamEditor({ value, onChange, disabled }: { value: Payload; onChange: (v
   )
 }
 
-function ApprovalCard({ item, onInspect }: { item: Approval; onInspect: () => void }) {
-  const resolve = useResolveApproval(item.id)
+const heading = (item: Approval) => ACTION_LABEL[item.action_type] ?? titleCase(item.action_type)
+
+/** Where an approved email's simulated copy is shown: the account's Interactions tab. */
+function outboxLink(item: Approval): string | null {
+  if (!item.outbox_message_id || !item.company_id) return null
+  return `/accounts/${item.company_id}?tab=interactions#outbox-${item.outbox_message_id}`
+}
+
+/** What a decision did, as one sentence (the server words it; no LLM). */
+function Outcome({ item }: { item: Approval }) {
+  const link = outboxLink(item)
+  const sentence = item.outcome ?? (item.status === 'REJECTED' ? 'Rejected: nothing was changed' : `${titleCase(item.status)}; nothing applied yet`)
+  return (
+    <>
+      {sentence}.
+      {link && (
+        <>
+          {' '}
+          <Link to={link} className="inline-flex items-center gap-1 font-medium text-brand-700 hover:underline">
+            <Mail className="size-3.5" aria-hidden /> View simulated email
+          </Link>
+        </>
+      )}
+    </>
+  )
+}
+
+/** Development only: become the suggested reviewer and come back to this card. */
+function ReviewAsButton({ item }: { item: Approval }) {
+  const reviewer = item.suggested_reviewer!
+  const navigate = useNavigate()
+  const switchPersona = useSwitchPersona()
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button
+        type="button"
+        disabled={switchPersona.isPending}
+        onClick={() => {
+          // The pages rebuild for the new persona from the address bar, so park this card's id there.
+          void navigate(`/approvals#approval-${item.id}`, { replace: true })
+          switchPersona.mutate(reviewer.id)
+        }}
+        className="inline-flex items-center gap-1.5 rounded-lg border border-brand-600 px-3 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50 disabled:opacity-60"
+      >
+        <UserRoundCheck className="size-4" aria-hidden />
+        Review as {reviewer.full_name} ({ROLE_LABEL[reviewer.role]})
+      </button>
+      {switchPersona.isPending && <span role="status" className="text-xs text-slate-500">Switching…</span>}
+      {switchPersona.isError && <p role="alert" className="text-sm text-rose-700">{switchPersona.error.message}</p>}
+    </div>
+  )
+}
+
+function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspect: () => void; onResolved: (item: Approval) => void }) {
+  const resolve = useResolveApproval(item.id, onResolved)
   const current = (item.edited_payload ?? item.proposed_payload) as Payload
   const [draft, setDraft] = useState<Payload>(current)
   const [note, setNote] = useState('')
@@ -175,13 +229,12 @@ function ApprovalCard({ item, onInspect }: { item: Approval; onInspect: () => vo
     resolve.mutate({ decision: 'APPROVE', payload: edited ? draft : null, note: note || null })
   }
 
-  const heading = ACTION_LABEL[item.action_type] ?? titleCase(item.action_type)
   return (
-    <article aria-label={`${heading}: ${item.company_name ?? 'no account'}`}>
+    <article id={`approval-${item.id}`} tabIndex={-1} aria-label={`${heading(item)}: ${item.company_name ?? 'no account'}`} className="scroll-mt-4 rounded-xl focus:outline-none">
     <Card className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="font-semibold">{heading}</h2>
+          <h2 className="font-semibold">{heading(item)}</h2>
           <p className="text-sm text-slate-500">
             {item.company_id ? (
               <Link to={`/accounts/${item.company_id}`} className="hover:underline">{item.company_name}</Link>
@@ -217,16 +270,22 @@ function ApprovalCard({ item, onInspect }: { item: Approval; onInspect: () => vo
         )}
 
         {!pending && (
-          <p className="text-sm text-slate-600">
-            {titleCase(item.status)} by {item.reviewer_name ?? 'unknown'} on {formatDate(item.resolved_at)}
-            {item.review_note && <> — “{item.review_note}”</>}
-          </p>
+          <div className="space-y-1 text-sm text-slate-600">
+            <p>
+              {titleCase(item.status)} by {item.reviewer_name ?? 'unknown'} on {formatDate(item.resolved_at)}
+              {item.review_note && <> — “{item.review_note}”</>}
+            </p>
+            <p className="text-slate-800"><Outcome item={item} /></p>
+          </div>
         )}
 
         {pending && !item.can_review && (
-          <p className="flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
-            <ShieldCheck className="size-4 text-slate-400" aria-hidden /> {item.review_blocker}
-          </p>
+          <div className="space-y-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
+            <p className="flex items-center gap-2">
+              <ShieldCheck className="size-4 text-slate-400" aria-hidden /> {item.review_blocker}
+            </p>
+            {item.suggested_reviewer && <ReviewAsButton item={item} />}
+          </div>
         )}
 
         {editable && (
@@ -279,12 +338,39 @@ function ApprovalCard({ item, onInspect }: { item: Approval; onInspect: () => vo
 export function ApprovalsPage() {
   const [tab, setTab] = useState<'pending' | 'resolved'>('pending')
   const [inspect, setInspect] = useState<string | null>(null)
+  const [decided, setDecided] = useState<Approval | null>(null)
   const items = useApprovals(tab)
+  const { hash } = useLocation()
+  const scrolledTo = useRef<string | null>(null)
+
+  // After "Review as …" the page rebuilds for the new persona: bring that card back into view.
+  useEffect(() => {
+    if (!hash.startsWith('#approval-') || scrolledTo.current === hash || !items.data) return
+    const card = document.getElementById(hash.slice(1))
+    if (!card) return
+    scrolledTo.current = hash
+    card.scrollIntoView?.({ block: 'start' })
+    card.focus({ preventScroll: true })
+  }, [hash, items.data])
 
   return (
     <>
       <PageHeader title="Approvals" description="Nothing an agent proposes happens until a person approves it here." />
       <Tabs label="Approval state" active={tab} onChange={setTab} tabs={[{ key: 'pending', label: 'Waiting' }, { key: 'resolved', label: 'Decided' }]} />
+      {/* Always mounted, so screen readers announce each new outcome. */}
+      <div role="status" aria-live="polite">
+        {decided && (
+          <div className={`mt-5 flex flex-wrap items-start justify-between gap-2 rounded-lg border px-4 py-3 text-sm ${decided.status === 'REJECTED' ? 'border-slate-200 bg-white text-slate-800' : 'border-emerald-200 bg-emerald-50 text-emerald-900'}`}>
+            <p>
+              <span className="font-medium">{heading(decided)}: {decided.company_name ?? 'no account'}.</span>{' '}
+              <Outcome item={decided} />
+            </p>
+            <button type="button" onClick={() => setDecided(null)} className="text-xs underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+      </div>
       <div className="space-y-4 pt-5">
         {items.isPending ? (
           <Loading />
@@ -293,11 +379,18 @@ export function ApprovalsPage() {
         ) : items.data.length === 0 ? (
           <Card>
             <EmptyState title={tab === 'pending' ? 'Nothing waiting for approval' : 'No decisions yet'}>
-              <p>Agents' proposals land here. In development, try "Suggest a follow-up" on any account.</p>
+              <p>
+                Agents' proposals land here: emails and escalations from the{' '}
+                <Link to="/risk" className="text-brand-700 underline">portfolio scan</Link>, credit memos drafted in the{' '}
+                <Link to="/deals" className="text-brand-700 underline">Pipeline</Link>, and KYB record updates from an account's
+                Owners &amp; documents tab. Briefings need no approval.
+              </p>
             </EmptyState>
           </Card>
         ) : (
-          items.data.map((item) => <ApprovalCard key={`${item.id}-${item.status}`} item={item} onInspect={() => setInspect(item.run.id)} />)
+          items.data.map((item) => (
+            <ApprovalCard key={`${item.id}-${item.status}`} item={item} onInspect={() => setInspect(item.run.id)} onResolved={setDecided} />
+          ))
         )}
       </div>
       {inspect && <InspectionDrawer runId={inspect} onClose={() => setInspect(null)} />}

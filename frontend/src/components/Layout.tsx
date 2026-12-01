@@ -13,6 +13,7 @@ import type { Role, User } from '@/api/client'
 import { useApprovalCount } from '@/api/agents'
 import { useAppInfo, useLogout } from '@/auth'
 import { PersonaSwitcher } from '@/components/PersonaSwitcher'
+import { ResetDemoButton } from '@/components/ResetDemoButton'
 import { Badge } from '@/components/ui'
 import { cn } from '@/lib/cn'
 import { ROLE_LABEL } from '@/lib/format'
@@ -83,7 +84,12 @@ export function Layout({ user }: { user: User }) {
               AI: {info.data.llm_provider === 'mock' ? 'mock mode' : info.data.llm_provider}
             </Badge>
           )}
-          {info.data?.dev_persona_switch && <PersonaSwitcher current={user} />}
+          {info.data?.dev_persona_switch && (
+            <>
+              <PersonaSwitcher current={user} />
+              <ResetDemoButton />
+            </>
+          )}
           <div className="text-right text-sm leading-tight">
             <div className="font-medium">{user.full_name}</div>
             <div className="text-xs text-slate-500">{ROLE_LABEL[user.role]}</div>

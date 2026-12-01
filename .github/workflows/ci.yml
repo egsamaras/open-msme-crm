@@ -92,3 +92,27 @@ jobs:
             frontend/playwright-report
             frontend/test-results
           retention-days: 7
+
+  docker-demo:
+    runs-on: ubuntu-latest
+    env:
+      COMPOSE_PROJECT_NAME: msme-demo-ci
+      DEMO_PORT: "8080"
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose --profile demo build
+      # --wait returns once every service is healthy (web waits on api, api on db).
+      - run: docker compose --profile demo up -d --wait --wait-timeout 180
+      - name: Login and list accounts through nginx
+        run: |
+          curl -fsS http://localhost:8080/ | grep -qi '<!doctype html'
+          curl -fsS http://localhost:8080/api/health
+          curl -fsS -c jar.txt -H 'content-type: application/json' \
+            -d '{"email":"rm@demo.local","password":"demo1234"}' http://localhost:8080/api/auth/login
+          curl -fsS -b jar.txt http://localhost:8080/api/accounts \
+            | python3 -c 'import json,sys; n=len(json.load(sys.stdin)); print(n, "accounts"); assert n > 0'
+      - run: docker images --format '{{.Repository}} {{.Size}}' | grep msme-demo-ci
+      - if: failure()
+        run: docker compose --profile demo logs
+      - if: always()
+        run: docker compose --profile demo down -v

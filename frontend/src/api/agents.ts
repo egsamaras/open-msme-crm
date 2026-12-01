@@ -7,6 +7,23 @@ export type AgentRun = Schemas['AgentRunDetail']
 export type AgentRunSummary = Schemas['AgentRunSummary']
 export type AuditEvent = Schemas['AuditEventOut']
 export type TraceEvent = Record<string, unknown> & { type: string; at: string }
+export type TourStatus = Schemas['TourStatus']
+
+export const tourKey = ['dev', 'tour'] as const
+
+/**
+ * Development only: how far the README's five-minute tour got. The route answers 404 outside
+ * development, so this never retries; it refetches when the window regains focus.
+ */
+export function useTourStatus(enabled = true) {
+  return useQuery({
+    queryKey: tourKey,
+    queryFn: async () => unwrap(await api.GET('/api/dev/tour')),
+    enabled,
+    retry: false,
+    refetchOnWindowFocus: true,
+  })
+}
 
 export function useApprovals(state: 'pending' | 'resolved') {
   return useQuery({
@@ -24,15 +41,18 @@ export function useApprovalCount() {
   })
 }
 
-export function useResolveApproval(id: string) {
+/** `onResolved` gets the decided item (with its outcome), even if the card has gone by then. */
+export function useResolveApproval(id: string, onResolved?: (item: Approval) => void) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (body: Schemas['ResolveIn']) =>
       unwrap(await api.POST('/api/approvals/{approval_id}/resolve', { params: { path: { approval_id: id } }, body })),
-    onSuccess: () => {
+    onSuccess: (item) => {
+      onResolved?.(item)
       void qc.invalidateQueries({ queryKey: ['approvals'] })
       void qc.invalidateQueries({ queryKey: ['tasks'] })
       void qc.invalidateQueries({ queryKey: ['agent-runs'] })
+      void qc.invalidateQueries({ queryKey: tourKey })
       // Approved actions change alerts, deals, owners and documents.
       for (const key of ['ews', 'deals', 'accounts']) void qc.invalidateQueries({ queryKey: [key] })
     },

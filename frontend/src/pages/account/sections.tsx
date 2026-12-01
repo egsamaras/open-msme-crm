@@ -1,5 +1,5 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Link, useLocation } from 'react-router'
 import {
   Bar,
   BarChart,
@@ -22,12 +22,15 @@ import {
   useFinancials,
   useInteractions,
   useLogInteraction,
+  useOutbox,
   type AccountDetail,
   type Facility,
   type InteractionIn,
 } from '@/api/queries'
+import { AddTaskButton } from '@/components/AddTaskForm'
 import { DemoAgentPanel } from '@/components/DemoAgentPanel'
 import { InspectionDrawer } from '@/components/InspectionDrawer'
+import { NewDealButton } from '@/components/NewDealDialog'
 import { CheckButton, KYB_ROLES, UploadForm } from '@/components/KybPanel'
 import { TaskList } from '@/components/TaskList'
 import { useAppInfo, useMe } from '@/auth'
@@ -79,6 +82,9 @@ export function OverviewTab({ account }: Props) {
   const info = useAppInfo()
   const me = useMe()
   const showDemo = info.data?.dev_persona_switch && (me.data?.role === 'RM' || me.data?.role === 'ADMIN')
+  // The deal just opened from here, marked in the list until the page is left.
+  const [newDealId, setNewDealId] = useState<string | null>(null)
+  const name = account.trading_name ?? account.legal_name
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {showDemo && (
@@ -90,8 +96,14 @@ export function OverviewTab({ account }: Props) {
         <QueryState q={tasks}>
           {() => <TaskList tasks={(tasks.data ?? []).filter((t) => t.status === 'OPEN')} showCompany={false} />}
         </QueryState>
+        <div className="mt-3">
+          <AddTaskButton companyId={account.id} />
+        </div>
       </Section>
-      <Section title="Pipeline">
+      <Section
+        title="Pipeline"
+        aside={<NewDealButton account={{ id: account.id, name, currency: account.currency }} onCreated={(deal) => setNewDealId(deal.id)} />}
+      >
         <QueryState q={deals}>
           {() =>
             deals.data!.length === 0 ? (
@@ -99,9 +111,12 @@ export function OverviewTab({ account }: Props) {
             ) : (
               <ul className="divide-y divide-slate-100 text-sm">
                 {deals.data!.map((d) => (
-                  <li key={d.id} className="flex items-center justify-between gap-3 py-2">
+                  <li key={d.id} className={`flex items-center justify-between gap-3 py-2 ${d.id === newDealId ? 'rounded-lg bg-brand-50/60 px-2' : ''}`}>
                     <div>
-                      <div className="font-medium">{PRODUCT_LABEL[d.product]}</div>
+                      <div className="font-medium">
+                        {PRODUCT_LABEL[d.product]}
+                        {d.id === newDealId && <span className="ml-2 align-middle"><Badge tone="good">New</Badge></span>}
+                      </div>
                       <div className="text-xs text-slate-500">Expected {formatDate(d.expected_close)}</div>
                     </div>
                     <div className="text-right">
@@ -434,32 +449,102 @@ function LogInteractionForm({ companyId }: { companyId: string }) {
   )
 }
 
+/** Emails approved from agent proposals. None were sent: they wait here, marked SIMULATED. */
+function SimulatedEmails({ companyId }: { companyId: string }) {
+  const outbox = useOutbox(companyId)
+  const { hash } = useLocation()
+  // A link like #outbox-<id> (from a decided approval) opens that email and scrolls to it.
+  const target = hash.startsWith('#outbox-') ? hash.slice('#outbox-'.length) : null
+  const [open, setOpen] = useState<Set<string>>(() => new Set(target ? [target] : []))
+
+  useEffect(() => {
+    if (!target || !outbox.data) return
+    document.getElementById(`outbox-${target}`)?.scrollIntoView?.({ block: 'start' })
+  }, [target, outbox.data])
+
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+
+  return (
+    <section aria-labelledby="simulated-emails" id="outbox">
+      <Card className="p-5">
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <h2 id="simulated-emails" className="text-sm font-semibold">Simulated emails</h2>
+          <span className="text-xs text-slate-500">Nothing here was really sent</span>
+        </div>
+        <QueryState q={outbox}>
+          {() =>
+            outbox.data!.length === 0 ? (
+              <EmptyState title="No emails sent yet">
+                <p>Approve a proposed email on the Approvals page and its simulated copy appears here.</p>
+              </EmptyState>
+            ) : (
+              <ul className="divide-y divide-slate-100 text-sm">
+                {outbox.data!.map((m) => {
+                  const expanded = open.has(m.id)
+                  return (
+                    <li key={m.id} id={`outbox-${m.id}`} className={`scroll-mt-4 py-3 ${target === m.id ? 'rounded-lg bg-brand-50/60 px-2' : ''}`}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="warn">{m.status}</Badge>
+                        <button
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-controls={`outbox-body-${m.id}`}
+                          onClick={() => toggle(m.id)}
+                          className="text-left font-medium text-brand-700 hover:underline"
+                        >
+                          {m.subject}
+                        </button>
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-500">To {m.recipient} · {formatDate(m.created_at)}</p>
+                      <div id={`outbox-body-${m.id}`} hidden={!expanded}>
+                        <p className="mt-2 whitespace-pre-line rounded-md bg-slate-50 p-3 text-slate-700">{m.body}</p>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )
+          }
+        </QueryState>
+      </Card>
+    </section>
+  )
+}
+
 export function InteractionsTab({ account }: Props) {
   const interactions = useInteractions(account.id)
   return (
     <div className="grid gap-4 lg:grid-cols-[2fr_1fr]">
-      <Section title="History">
-        <QueryState q={interactions}>
-          {() =>
-            interactions.data!.length === 0 ? (
-              <EmptyState title="No interactions logged" />
-            ) : (
-              <ol className="space-y-4 text-sm">
-                {interactions.data!.map((i) => (
-                  <li key={i.id} className="border-l-2 border-brand-100 pl-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge>{titleCase(i.interaction_type)}</Badge>
-                      <span className="text-xs text-slate-500">{formatDate(i.occurred_at)} · {i.user_name ?? 'Unknown'}</span>
-                    </div>
-                    <p className="mt-1 font-medium">{i.summary}</p>
-                    {i.notes && <p className="mt-0.5 whitespace-pre-line text-slate-600">{i.notes}</p>}
-                  </li>
-                ))}
-              </ol>
-            )
-          }
-        </QueryState>
-      </Section>
+      <div className="space-y-4">
+        <Section title="History">
+          <QueryState q={interactions}>
+            {() =>
+              interactions.data!.length === 0 ? (
+                <EmptyState title="No interactions logged" />
+              ) : (
+                <ol className="space-y-4 text-sm">
+                  {interactions.data!.map((i) => (
+                    <li key={i.id} className="border-l-2 border-brand-100 pl-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge>{titleCase(i.interaction_type)}</Badge>
+                        <span className="text-xs text-slate-500">{formatDate(i.occurred_at)} · {i.user_name ?? 'Unknown'}</span>
+                      </div>
+                      <p className="mt-1 font-medium">{i.summary}</p>
+                      {i.notes && <p className="mt-0.5 whitespace-pre-line text-slate-600">{i.notes}</p>}
+                    </li>
+                  ))}
+                </ol>
+              )
+            }
+          </QueryState>
+        </Section>
+        <SimulatedEmails companyId={account.id} />
+      </div>
       <Section title="Log an interaction">
         <LogInteractionForm companyId={account.id} />
       </Section>

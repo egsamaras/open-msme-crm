@@ -1,11 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AccountDetail } from '@/api/queries'
 import { meKey } from '@/auth'
 import { inDays, inTimezone, shown } from '@/test/dates'
-import { DocumentsTab } from './sections'
+import { DocumentsTab, InteractionsTab, OverviewTab } from './sections'
 
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -63,5 +64,115 @@ describe('DocumentsTab', () => {
     expect(within(item('lapsed.pdf')).getByText('Expired')).toHaveClass('bg-rose-50')
     expect(within(item('today.pdf')).getByText('Expires today')).toHaveClass('bg-amber-50')
     expect(within(item('tomorrow.pdf')).getByText('1 day left')).toHaveClass('bg-amber-50')
+  })
+})
+
+function email(id: string, subject: string) {
+  return {
+    id, company_id: ACCOUNT.id, company_name: 'Falcon Steel', recipient: 'owner@falcon.example', subject,
+    body: `Body of ${subject}`, status: 'SIMULATED', created_at: '2026-11-26T10:00:00Z', approval_item_id: 'a1',
+  }
+}
+
+function renderInteractions(outbox: () => Response, entry = `/accounts/${ACCOUNT.id}?tab=interactions`) {
+  vi.stubGlobal('fetch', vi.fn(async (req: Request) => {
+    const url = new URL(req.url)
+    if (url.pathname === `/api/accounts/${ACCOUNT.id}/interactions`) return json(200, [])
+    if (url.pathname === '/api/outbox' && url.searchParams.get('company_id') === ACCOUNT.id) return outbox()
+    return json(404, { detail: 'not mocked' })
+  }))
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[entry]}>
+        <InteractionsTab account={ACCOUNT} />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+describe('Simulated emails', () => {
+  const section = () => screen.getByRole('region', { name: 'Simulated emails' })
+
+  it('says when no email has been sent', async () => {
+    renderInteractions(() => json(200, []))
+    expect(await within(section()).findByText('No emails sent yet')).toBeInTheDocument()
+  })
+
+  it('lists each email as SIMULATED, with its body behind its subject', async () => {
+    renderInteractions(() => json(200, [email('m1', 'Quick catch-up?')]))
+    const subject = await within(section()).findByRole('button', { name: 'Quick catch-up?' })
+    const row = subject.closest('li')!
+    expect(within(row).getByText('SIMULATED')).toBeInTheDocument()
+    expect(row).toHaveTextContent('To owner@falcon.example')
+    expect(subject).toHaveAttribute('aria-expanded', 'false')
+    expect(within(row).getByText('Body of Quick catch-up?')).not.toBeVisible()
+    await userEvent.setup().click(subject)
+    expect(subject).toHaveAttribute('aria-expanded', 'true')
+    expect(within(row).getByText('Body of Quick catch-up?')).toBeVisible()
+  })
+
+  it('opens the email an approval links to', async () => {
+    renderInteractions(() => json(200, [email('m1', 'First'), email('m2', 'Second')]), `/accounts/${ACCOUNT.id}?tab=interactions#outbox-m2`)
+    expect(await within(section()).findByRole('button', { name: 'Second' })).toHaveAttribute('aria-expanded', 'true')
+    expect(within(section()).getByRole('button', { name: 'First' })).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('offers a retry when the outbox fails to load', async () => {
+    renderInteractions(() => json(500, { detail: 'Outbox unavailable' }))
+    expect(await within(section()).findByRole('alert')).toHaveTextContent('Outbox unavailable')
+    expect(within(section()).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+})
+
+describe('OverviewTab', () => {
+  const deal = {
+    id: 'd9', company_id: ACCOUNT.id, company_name: 'Falcon Steel', currency: 'AED', title: 'LC line', product: 'TRADE_FINANCE_LC',
+    stage: 'LEAD', requested_amount: '500000.00', probability_pct: 10, expected_close: null, owner_name: 'Layla Rahman', has_draft_cam: false,
+  }
+
+  function renderOverview(role: 'RM' | 'CREDIT_OFFICER') {
+    let created = false
+    vi.stubGlobal('fetch', vi.fn(async (req: Request) => {
+      const url = new URL(req.url)
+      if (url.pathname === '/api/deals' && req.method === 'POST') {
+        created = true
+        return json(201, { ...deal, checklist: [], checklist_complete: false, allowed_stages: [] })
+      }
+      if (url.pathname === '/api/deals') return json(200, created ? [deal] : [])
+      if (url.pathname === `/api/accounts/${ACCOUNT.id}/tasks`) return json(200, [])
+      return json(404, { detail: 'not mocked' })
+    }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(meKey, { id: 'u1', email: 'x@demo.local', full_name: 'Test User', role, branch: null })
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <OverviewTab account={ACCOUNT} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  }
+
+  it('lets an RM open a deal on the account and marks it in the pipeline', async () => {
+    renderOverview('RM')
+    expect(await screen.findByText('No deals for this account')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add task' })).toBeInTheDocument()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'New deal' }))
+    const dialog = screen.getByRole('dialog', { name: 'New deal' })
+    await user.type(within(dialog).getByLabelText('Title'), 'LC line')
+    await user.selectOptions(within(dialog).getByLabelText('Product'), 'Trade finance (LC)')
+    await user.type(within(dialog).getByLabelText('Requested amount (AED)'), '500000')
+    await user.click(within(dialog).getByRole('button', { name: 'Create deal' }))
+    const row = (await screen.findByText('New')).closest('li')!
+    expect(row).toHaveTextContent('Trade finance (LC)')
+  })
+
+  it('offers a credit officer tasks but not deals, as the server does', async () => {
+    renderOverview('CREDIT_OFFICER')
+    expect(await screen.findByText('No deals for this account')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add task' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New deal' })).not.toBeInTheDocument()
   })
 })

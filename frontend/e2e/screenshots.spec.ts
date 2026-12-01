@@ -24,6 +24,13 @@ test('capture README screenshots', async ({ page }) => {
   // Command centre with the new alerts and approvals.
   await goTo(page, 'Command centre')
   await expect(page.getByText(/proposals? needs? your approval/)).toBeVisible()
+  // The development-only tour card gets its own image, then is hidden so the page itself shows.
+  const tour = page.getByRole('region', { name: 'Demo tour' })
+  await expect(tour).toContainText('1 of 5 steps done')
+  await tour.screenshot({ path: '../docs/screenshots/demo-tour.png', animations: 'disabled', caret: 'hide' })
+  await tour.getByRole('button', { name: 'Hide tour' }).click()
+  await expect(tour).toHaveCount(0)
+  await page.evaluate(() => window.scrollTo(0, 0))
   await shot(page, 'command-centre')
 
   // Account 360 with the briefing co-pilot open.

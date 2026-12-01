@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from app.models.enums import ActionType, AgentRunStatus, ApprovalStatus, Role
+from app.models.enums import ActionType, AgentRunStatus, ApprovalStatus, OutboxStatus, Role
 
 
 class AgentRunSummary(BaseModel):
@@ -35,6 +35,12 @@ class AgentRunDetail(AgentRunSummary):
     approval_ids: list[uuid.UUID]
 
 
+class SuggestedReviewer(BaseModel):
+    id: uuid.UUID
+    full_name: str
+    role: Role
+
+
 class ApprovalOut(BaseModel):
     id: uuid.UUID
     action_type: ActionType
@@ -53,6 +59,20 @@ class ApprovalOut(BaseModel):
     four_eyes: bool
     can_review: bool
     review_blocker: str | None = Field(description="Why you can't review this, if you can't")
+    reviewer_role: Role | None = Field(
+        default=None, description="The role a reviewer needs besides admin; null if any role may"
+    )
+    suggested_reviewer: SuggestedReviewer | None = Field(
+        default=None,
+        description="Development only: someone who could review this pending item when you "
+        "can't (for the persona switch); null otherwise",
+    )
+    outcome: str | None = Field(
+        default=None, description="What the decision did, for a decided item"
+    )
+    outbox_message_id: uuid.UUID | None = Field(
+        default=None, description="The simulated email an approved SEND_EMAIL saved"
+    )
     run: AgentRunSummary
 
 
@@ -79,3 +99,15 @@ class AuditEventOut(BaseModel):
     entity_id: str | None
     payload: dict[str, Any]
     hash: str
+
+
+class OutboxMessageOut(BaseModel):
+    id: uuid.UUID
+    company_id: uuid.UUID | None
+    company_name: str | None
+    recipient: str
+    subject: str
+    body: str
+    status: OutboxStatus
+    created_at: datetime
+    approval_item_id: uuid.UUID | None

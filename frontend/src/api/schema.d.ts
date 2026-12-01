@@ -546,6 +546,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dev/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Demo
+         * @description Development only: delete all data, agent runs, approvals and the audit trail, then seed
+         *     again. You stay signed in as the same persona, which this returns.
+         */
+        post: operations["reset_demo"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dev/tour": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Tour Status
+         * @description Development only: which steps of the README's five-minute tour have been done.
+         */
+        get: operations["tour_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/documents/upload": {
         parameters: {
             query?: never;
@@ -649,6 +690,26 @@ export interface paths {
         };
         /** Info */
         get: operations["info"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Outbox
+         * @description Simulated emails on accounts you can see, newest first. Nothing here was really sent.
+         */
+        get: operations["list_outbox"];
         put?: never;
         post?: never;
         delete?: never;
@@ -910,6 +971,16 @@ export interface components {
             initiator_id: string | null;
             /** Initiator Name */
             initiator_name: string | null;
+            /**
+             * Outbox Message Id
+             * @description The simulated email an approved SEND_EMAIL saved
+             */
+            outbox_message_id?: string | null;
+            /**
+             * Outcome
+             * @description What the decision did, for a decided item
+             */
+            outcome?: string | null;
             /** Proposed Payload */
             proposed_payload: {
                 [key: string]: unknown;
@@ -927,8 +998,12 @@ export interface components {
             review_note: string | null;
             /** Reviewer Name */
             reviewer_name: string | null;
+            /** @description The role a reviewer needs besides admin; null if any role may */
+            reviewer_role?: components["schemas"]["Role"] | null;
             run: components["schemas"]["AgentRunSummary"];
             status: components["schemas"]["ApprovalStatus"];
+            /** @description Development only: someone who could review this pending item when you can't (for the persona switch); null otherwise */
+            suggested_reviewer?: components["schemas"]["SuggestedReviewer"] | null;
         };
         /**
          * ApprovalStatus
@@ -1409,6 +1484,37 @@ export interface components {
              */
             state: "PENDING" | "REJECTED";
         };
+        /** OutboxMessageOut */
+        OutboxMessageOut: {
+            /** Approval Item Id */
+            approval_item_id: string | null;
+            /** Body */
+            body: string;
+            /** Company Id */
+            company_id: string | null;
+            /** Company Name */
+            company_name: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Recipient */
+            recipient: string;
+            status: components["schemas"]["OutboxStatus"];
+            /** Subject */
+            subject: string;
+        };
+        /**
+         * OutboxStatus
+         * @enum {string}
+         */
+        OutboxStatus: "SIMULATED";
         /** OwnerOut */
         OwnerOut: {
             /** Full Name */
@@ -1524,6 +1630,17 @@ export interface components {
             /** Total Equity */
             total_equity: string;
         };
+        /** SuggestedReviewer */
+        SuggestedReviewer: {
+            /** Full Name */
+            full_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            role: components["schemas"]["Role"];
+        };
         /** TaskIn */
         TaskIn: {
             /**
@@ -1584,6 +1701,37 @@ export interface components {
          * @enum {string}
          */
         TaskStatus: "OPEN" | "DONE";
+        /**
+         * TourStatus
+         * @description Development only: which steps of the README's five-minute tour have been done.
+         */
+        TourStatus: {
+            /**
+             * Briefing Run
+             * @description 5. A briefing has been prepared
+             */
+            briefing_run: boolean;
+            /**
+             * Cam Approved
+             * @description 3. A credit memo submission has been approved
+             */
+            cam_approved: boolean;
+            /**
+             * Escalations Resolved
+             * @description 2. An EWS escalation was approved and none still waits
+             */
+            escalations_resolved: boolean;
+            /**
+             * Kyb Approved
+             * @description 4. A KYB record update was approved
+             */
+            kyb_approved: boolean;
+            /**
+             * Scan Run
+             * @description 1. An early-warning portfolio scan has run
+             */
+            scan_run: boolean;
+        };
         /** UserOut */
         UserOut: {
             /** Branch */
@@ -2600,6 +2748,46 @@ export interface operations {
             };
         };
     };
+    reset_demo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
+            };
+        };
+    };
+    tour_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TourStatus"];
+                };
+            };
+        };
+    };
     upload_document: {
         parameters: {
             query?: never;
@@ -2768,6 +2956,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppInfo"];
+                };
+            };
+        };
+    };
+    list_outbox: {
+        parameters: {
+            query?: {
+                company_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxMessageOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -79,9 +79,40 @@ FastAPI · SQLAlchemy 2 (async) · Alembic · PostgreSQL 16 · LangGraph with a 
 React 19 · TypeScript · Vite · Tailwind CSS v4 · TanStack Query · types generated from OpenAPI ·
 Playwright.
 
+## Just want to see it? One command.
+
+With only Docker installed:
+
+```bash
+git clone https://github.com/egsamaras/open-msme-crm.git && cd open-msme-crm
+docker compose --profile demo up -d --build
+```
+
+Open http://localhost:8080 and press one of the **Sign in as** buttons; no password needed. The
+first build takes a few minutes; later starts take seconds. If port 8080 or 5432 is already in use,
+pick others: `DEMO_PORT=8090 POSTGRES_PORT=55432 docker compose --profile demo up -d --build`. The
+`api` container creates its own database, `crm_demo`, migrates it and seeds it the first time, then serves the API
+behind the `web` container (nginx), which serves the built frontend and streams the live agent
+traces. Mock LLM with `MOCK_LLM_LATENCY_MS=700`, so no API keys are needed and you can watch each
+run stream in. The Command centre's **Demo tour** card walks you through the
+[five-minute tour](#quick-start).
+
+![The Demo tour card: the five tour steps, who does each, and a button that switches persona and opens the right page](docs/screenshots/demo-tour.png)
+
+`docker compose --profile demo down` stops it and keeps the data for next time: a later start
+seeds only an empty database, so your changes survive. Adding `-v`
+deletes the Postgres volume, which wipes `crm_demo` and also the development `crm` and `crm_test`
+databases if you use them. To start the demo over without touching anything else, press
+**Reset demo data** in the header.
+
+This is a demo shape, not a deployment: it runs with `ENVIRONMENT=development` (so the one-click
+sign-in, the persona switcher, the demo tour and the in-app reset work), the development JWT
+secret, plain HTTP and demo passwords. Its ports are published on 127.0.0.1 only; keep it that
+way.
+
 ## Quick start
 
-You need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22+.
+To develop, you need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22+.
 
 ```bash
 git clone https://github.com/egsamaras/open-msme-crm.git && cd open-msme-crm
@@ -105,21 +136,32 @@ npm run dev
 ```
 
 Open http://localhost:5173 and sign in as `rm@demo.local`, `rm2@demo.local`, `credit@demo.local` or
-`compliance@demo.local` with password `demo1234`. In development, the **View as** menu switches
-persona without signing out.
+`compliance@demo.local` with password `demo1234`, or in development press one of the
+**Sign in as** buttons under the form. In development, the **View as** menu switches persona
+without signing out.
 
-A five-minute tour (use **View as** to switch persona):
+A five-minute tour (use **View as** to switch persona). In development the Command centre shows it
+as a **Demo tour** card that ticks off each step as it happens; its **Take me there** buttons switch
+to the right persona and open the right page.
 
 1. **Risk radar** as the RM Layla Rahman (the planted anomalies are on her accounts): press **Run portfolio scan**. Four planted anomalies fire; each
-   company's review streams in and waits in **Approvals**. Approve or edit the simulated emails.
+   company's review streams in and waits in **Approvals**. Approve or edit the simulated emails;
+   each approved one lands, marked `SIMULATED`, in the account's outbox under **Interactions**
+   (**View simulated email** on the decided card goes straight there).
 2. As the **credit officer**, approve the escalations for Dunes Freight and Oasis Clinics. The
-   alerts move to "investigating" and both of you get tasks.
+   alerts move to "investigating" and both of you get tasks. In development a card the RM can't
+   approve offers **Review as Omar Faris (Credit officer)**, which hands it over without leaving
+   the page; after each decision a line says what it did.
 3. **Pipeline** as Layla: open Gulf Spice (credit underwriting) and press **Draft credit memo**.
    As the credit officer, edit a section in **Approvals** and approve; the deal moves to Approval.
+   **New deal** on the Pipeline opens another as a lead.
 4. **Accounts → Gulf Spice → Owners & documents** as Layla: **Run KYB check** on the pending UBO
    declaration. As compliance, review the ownership changes and approve.
 5. Any account: **Prepare briefing**. Then open **Audit trail** as compliance and re-check the
    hash chain.
+
+**Add task** under My tasks on the Command centre adds a task of your own. **Reset demo data** in
+the header (development only) starts the whole tour over.
 
 **Inspect what the agent did** on any run shows each step, every tool input and output, and the
 records the model cited.
@@ -130,6 +172,17 @@ Copy `.env.example` to `.env` to change anything; every setting has a safe devel
 
 To start the demo over, `uv run python -m app.db.reset --yes` (from `backend/`) wipes the database,
 migrates and seeds it again. It refuses to run in production.
+
+In development the running app can also start over in place: **Reset demo data** in the header
+(`POST /api/dev/reset`, signed in) deletes all data, agent runs, approvals and the audit trail and
+seeds again without migrating; you stay signed in as the same persona. It answers 409 while an
+agent run is still working. `GET /api/dev/tour` says
+which of the five tour steps above have been done, for the **Demo tour** card. Both answer 404
+outside development.
+
+In mock mode the agents answer instantly. To watch a run's trace stream in during a demo, set
+`MOCK_LLM_LATENCY_MS=700` (as `.env.example` and the demo profile do) to pause before each mock
+answer; tests, e2e and screenshots always use 0.
 
 Re-seeding with `uv run python -m app.db.seed` (from `backend/`) keeps the records you created but
 rewrites the seeded ones, which can undo your edits to them. On an older database with a single RM,
@@ -159,7 +212,9 @@ npm run e2e                 # Playwright: real backend + frontend on a fresh crm
 The end-to-end suite resets its own database, starts the API (mock LLM) on port 8100 and Vite on
 5180, and drives Chromium through each agent's flow: scan → approve outreach and an escalation →
 resolve; draft a credit memo → credit officer edits and submits; KYB check → compliance updates the
-register, plus an upload with hidden instructions; briefing → audit chain; and error states. Run
+register, plus an upload with hidden instructions; briefing → audit chain; error states; and the
+development demo helpers (one-click sign-in, tour card, reviewer hand-off, outbox, new deal, new
+task, reset). Run
 `npx playwright install chromium` once first.
 
 Backend tests run against a real Postgres database (`crm_test`, created by Docker Compose): they

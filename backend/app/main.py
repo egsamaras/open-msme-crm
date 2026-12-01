@@ -13,6 +13,7 @@ from app.api.routes import (
     auth,
     copilot,
     deals,
+    dev,
     documents,
     ews,
     system,
@@ -52,7 +53,7 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    for module in (system, auth, accounts, deals, documents, tasks, agents, copilot, ews):
+    for module in (system, auth, accounts, deals, documents, tasks, agents, copilot, ews, dev):
         app.include_router(module.router)
     return app
 

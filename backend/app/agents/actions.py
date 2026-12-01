@@ -164,9 +164,11 @@ async def _apply_escalate_ews(
             )
         )
     )
+    moved = []
     for sig in signals:
         if sig.status == EwsStatus.OPEN:
             sig.status = EwsStatus.INVESTIGATING
+            moved.append(str(sig.id))
     name = company.trading_name or company.legal_name
     review = await _task(
         session,
@@ -188,6 +190,7 @@ async def _apply_escalate_ews(
     )
     return {
         "signals_investigating": [str(s.id) for s in signals],
+        "signals_moved": moved,  # the ones this approval moved from OPEN
         "credit_review_task_id": str(review),
         "rm_task_id": str(call),
     }

@@ -10,6 +10,7 @@ const backendEnv = {
   CHECKPOINT_DATABASE_URL: DB.replace('+asyncpg', ''),
   ENVIRONMENT: 'development',
   LLM_PROVIDER: 'mock',
+  MOCK_LLM_LATENCY_MS: '0', // no demo pacing in tests or screenshots, whatever .env says
   CORS_ORIGINS: `["http://localhost:${WEB_PORT}"]`,
 }
 

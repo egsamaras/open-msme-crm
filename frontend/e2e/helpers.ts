@@ -12,7 +12,7 @@ export async function signIn(page: Page, email = 'rm@demo.local') {
   await page.goto('/')
   await page.getByLabel('Email').fill(email)
   await page.getByLabel('Password').fill('demo1234')
-  await page.getByRole('button', { name: 'Sign in' }).click()
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click()
   await expect(page.getByRole('heading', { name: /Good day/ })).toBeVisible()
 }
 

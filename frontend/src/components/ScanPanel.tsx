@@ -2,7 +2,7 @@ import { Radar } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { useAgentRun, useRunStream } from '@/api/agents'
+import { tourKey, useAgentRun, useRunStream } from '@/api/agents'
 import { useChildRuns, useStartScan } from '@/api/risk'
 import { useMe } from '@/auth'
 import { TraceTimeline } from '@/components/InspectionDrawer'
@@ -55,6 +55,7 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
               onSuccess: (run) => {
                 setRunId(run.id)
                 void qc.invalidateQueries({ queryKey: ['ews'] })
+                void qc.invalidateQueries({ queryKey: tourKey })
               },
             })
           }
