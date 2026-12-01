@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inTimezone } from '@/test/dates'
 import {
+  countOf,
   daysUntil,
   expiryLabel,
   formatDate,
@@ -28,6 +29,13 @@ describe('format', () => {
 
   it('counts calendar days to a date', () => {
     expect(daysUntil('2026-12-01', new Date(2026, 10, 22))).toBe(9)
+  })
+
+  it('puts a count and its noun into words', () => {
+    expect(countOf(0, 'citation')).toBe('0 citations')
+    expect(countOf(1, 'bounced cheque')).toBe('1 bounced cheque')
+    expect(countOf(3, 'bounced cheque')).toBe('3 bounced cheques')
+    expect(countOf(2, 'child', 'children')).toBe('2 children')
   })
 
   it('puts a document expiry into words', () => {

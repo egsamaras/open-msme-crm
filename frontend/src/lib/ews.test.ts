@@ -12,6 +12,16 @@ describe('describeSignal', () => {
     expect(expiry(-5, '2026-11-22')).toBe('Trade licence expired 22 Nov 2026 (5 days ago)')
   })
 
+  it('counts bounced cheques and days above the line in words', () => {
+    const cheques = (count: number) => describeSignal('BOUNCED_CHEQUES', { count, period: '2026-10-31' })
+    expect(cheques(1)).toBe('1 bounced cheque in the month to 31 Oct 2026')
+    expect(cheques(3)).toBe('3 bounced cheques in the month to 31 Oct 2026')
+    const spike = describeSignal('UTILIZATION_SPIKE', {
+      facility_product: 'WORKING_CAPITAL', threshold_pct: '90', days_above: 35, latest_utilization_pct: '93.15', threshold_days: 30,
+    })
+    expect(spike).toContain('above 90% for 35 days (latest 93.15%)')
+  })
+
   it('says when the document an alert cites is no longer in force, without its stale day count', () => {
     const alert = (document_type: string, in_force: unknown) =>
       describeSignal('DOC_EXPIRY', { document_type, expiry_date: '2026-12-15', days_left: 18, threshold_days: 30, in_force })

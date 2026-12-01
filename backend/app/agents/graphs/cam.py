@@ -37,6 +37,7 @@ from app.models.enums import PRODUCT_LABEL, ActionType, EwsStatus, PeriodType, P
 from app.services import benchmarks
 from app.services import financial_math as fm
 from app.services.pipeline import build_checklist
+from app.services.wording import count
 
 AGENT = "cam_draft"
 TASK = f"{AGENT}.sections"
@@ -418,7 +419,7 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
     risks = []
     if signals:
         risks.append(
-            f"{len(signals)} open early-warning signal(s) ("
+            f"{count(len(signals), 'open early-warning signal')} ("
             + ", ".join(s["trigger"].replace("_", " ").lower() for s in signals)
             + "); the credit officer should review them before deciding"
         )
@@ -427,7 +428,9 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
     if newer:
         risks.append("; ".join(newer))
     if latest["bounced_cheques"]:
-        risks.append(f"{latest['bounced_cheques']} bounced cheque(s) in the latest month")
+        risks.append(
+            f"{count(int(latest['bounced_cheques']), 'bounced cheque')} in the latest month"
+        )
     if not risks:
         risks.append("no open alerts or document gaps on file")
     cites = [uuid.UUID(d["id"]), uuid.UUID(c["id"])] + [

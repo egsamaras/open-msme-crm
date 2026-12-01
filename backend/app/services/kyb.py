@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.models.enums import DocumentType
 from app.services import financial_math as fm
+from app.services.wording import count
 
 MAX_UPLOAD_BYTES = 1_000_000
 MAX_TEXT_CHARS = 20_000
@@ -155,7 +156,7 @@ def reconcile(
                 {
                     "kind": "implausible_expiry",
                     "detail": f"expires on {expiry.isoformat()}, more than "
-                    f"{max_validity_years} year{'' if max_validity_years == 1 else 's'} from now",
+                    f"{count(max_validity_years, 'year')} from now",
                 }
             )
         else:
@@ -165,7 +166,8 @@ def reconcile(
                     {"kind": "expired", "detail": f"expired on {expiry.isoformat()}"}
                 )
             elif days <= expiry_warning_days:
-                r.notes.append(f"valid, but expires in {days} days ({expiry.isoformat()})")
+                when = "today" if days == 0 else f"in {count(days, 'day')}"
+                r.notes.append(f"valid, but expires {when} ({expiry.isoformat()})")
 
     if doc_type == DocumentType.UBO_DECLARATION and fields.owners and not problems:
         held = {o["full_name"].casefold(): o for o in owners}

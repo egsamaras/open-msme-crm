@@ -5,7 +5,7 @@ import { useAgentRun, type TraceEvent } from '@/api/agents'
 import { CamView, type Cam } from '@/components/CamView'
 import { Badge, ErrorState, Loading } from '@/components/ui'
 import { AGENT_LABEL, RUN_TONE } from '@/lib/agents'
-import { titleCase } from '@/lib/format'
+import { countOf, titleCase } from '@/lib/format'
 
 
 function time(iso: string): string {
@@ -60,10 +60,10 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
               <Step key={key} at={e.at} icon={<Bot className="size-3.5 text-violet-600" />} title={<>Model call ({String(e.provider)})</>}>
                 <p className="text-xs text-slate-500">
                   {String(e.model)} · {String(e.input_tokens)} in / {String(e.output_tokens)} out tokens · {String(e.ms)} ms ·{' '}
-                  {(e.cited as string[]).length} records cited
+                  {countOf((e.cited as string[]).length, 'record')} cited
                 </p>
                 {(e.rejected_citations as string[]).length > 0 && (
-                  <p className="mt-1 text-xs text-rose-700">Rejected {(e.rejected_citations as string[]).length} citation(s) to records it wasn't given.</p>
+                  <p className="mt-1 text-xs text-rose-700">Rejected {countOf((e.rejected_citations as string[]).length, 'citation')} to records it wasn't given.</p>
                 )}
               </Step>
             )

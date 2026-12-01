@@ -48,9 +48,14 @@ export function daysUntil(iso: string, today: Date = new Date()): number {
   return Math.round((Date.UTC(y!, m! - 1, d!) - start) / 86_400_000)
 }
 
+/** A number with its noun in the right form: "1 cheque", "3 cheques", "0 citations". */
+export function countOf(n: number, singular: string, plural = `${singular}s`): string {
+  return `${n} ${n === 1 ? singular : plural}`
+}
+
 /** A number of days in words: "1 day", "18 days". */
 export function dayCount(days: number): string {
-  return `${days} ${days === 1 ? 'day' : 'days'}`
+  return countOf(days, 'day')
 }
 
 /**

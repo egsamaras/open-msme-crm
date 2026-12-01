@@ -241,3 +241,30 @@ async def test_pitches_for_products_the_rules_did_not_propose_are_dropped(
     assert "IJARA" not in [p["product"] for p in run["result"]["briefing"]["product_ideas"]]
     dropped = next(e for e in run["trace"] if e.get("name") == "drop_unsupported_pitches")
     assert "IJARA" in dropped["input"]["proposed"] and "IJARA" not in dropped["output"]["kept"]
+
+
+def _mock_text(*docs: Any, **over: Any) -> briefing.Briefing:
+    facts = _facts(*docs, **over)
+    facts["company"]["name"] = "Test Co"
+    ctx = {**facts, "computed": briefing.compute_metrics(facts)}
+    return briefing._mock(ctx)
+
+
+@pytest.mark.parametrize(
+    ("days", "gap"),
+    [
+        (20, "The trade licence expires in 20 days."),
+        (1, "The trade licence expires in 1 day."),
+        (0, "The trade licence expires today."),
+        (-2, "The trade licence has expired."),
+    ],
+)
+def test_the_mock_briefing_words_an_expiring_licence_plainly(days: int, gap: str) -> None:
+    assert _mock_text(_doc(LICENCE, days)).gaps == [gap]
+
+
+def test_the_mock_headline_counts_in_words() -> None:
+    signal = {"id": str(uuid.uuid4()), "severity": "HIGH", "trigger": "CASHFLOW_DROP"}
+    one = _mock_text(_doc(LICENCE, 5), open_signals=[signal])
+    assert one.headline == "Test Co is a concern: 1 open alert, 1 document gap."
+    assert _mock_text().headline == "Test Co is in good shape: 0 open alerts, 0 document gaps."

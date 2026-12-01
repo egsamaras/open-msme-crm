@@ -36,6 +36,7 @@ from app.models.enums import ActionType, DocumentType, EwsStatus, EwsTrigger, Se
 from app.services import audit
 from app.services.access import can_see
 from app.services.ews_rules import documents_in_force, evaluate, load_inputs, worst
+from app.services.wording import count
 
 SCAN = "ews_scan"
 REVIEW = "ews_review"
@@ -578,10 +579,6 @@ _DOC_LABEL = {
 }
 
 
-def _days(n: int) -> str:
-    return f"{n} day" if n == 1 else f"{n} days"
-
-
 def _sig_line(sig: dict[str, Any], currency: str) -> str:
     m = sig["metrics"]
     match sig["trigger"]:
@@ -595,18 +592,18 @@ def _sig_line(sig: dict[str, Any], currency: str) -> str:
         case "UTILIZATION_SPIKE":
             return (
                 f"the working-capital line has been above {m['threshold_pct']}% drawn for "
-                f"{m['days_above']} days (latest {m['latest_utilization_pct']}%)"
+                f"{count(int(m['days_above']), 'day')} (latest {m['latest_utilization_pct']}%)"
             )
         case "BOUNCED_CHEQUES":
-            return f"{m['count']} cheques bounced in the month to {m['period']}"
+            return f"{count(int(m['count']), 'cheque')} bounced in the month to {m['period']}"
         case "DOC_EXPIRY":
             doc = _DOC_LABEL[DocumentType(m["document_type"])]
             on, days = m["expiry_date"], m["days_left"]
             if days > 0:
-                return f"the {doc} expires on {on} (in {_days(days)})"
+                return f"the {doc} expires on {on} (in {count(days, 'day')})"
             if days == 0:
                 return f"the {doc} expires today ({on})"
-            return f"the {doc} expired on {on} ({_days(-days)} ago)"
+            return f"the {doc} expired on {on} ({count(-days, 'day')} ago)"
         case _:
             test = f"{m['operator']} {m['threshold']}"
             return f"the {m['metric']} covenant ({test}) failed at {m['actual']}"

@@ -112,6 +112,12 @@ def test_reconcile_owner_changes_licence_dates_and_financials() -> None:
 
     soon = _rec(DocumentType.TRADE_LICENSE, ExtractedFields(expiry_date=TODAY + timedelta(days=10)))
     assert soon.discrepancies == [] and "expires in 10 days" in soon.notes[0]
+    tomorrow = _rec(
+        DocumentType.TRADE_LICENSE, ExtractedFields(expiry_date=TODAY + timedelta(days=1))
+    )
+    assert "expires in 1 day (" in tomorrow.notes[0]
+    today = _rec(DocumentType.TRADE_LICENSE, ExtractedFields(expiry_date=TODAY))
+    assert today.discrepancies == [] and "expires today (" in today.notes[0]
 
     fin = _rec(
         DocumentType.FINANCIAL_STATEMENT, ExtractedFields(revenue=D("1200")), revenue=D("1000")
