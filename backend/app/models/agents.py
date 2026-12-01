@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Identity, String, Text, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Identity, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdMixin, Json, TimestampMixin, str_enum, utcnow
@@ -79,3 +79,19 @@ class AuditEvent(Base):
     payload: Mapped[Json] = mapped_column(default=dict)
     prev_hash: Mapped[str] = mapped_column(String(64))
     hash: Mapped[str] = mapped_column(String(64), unique=True)
+
+
+class AgentControl(Base):
+    """The kill switch: one row per scope ever paused, `*` for every agent or a graph name.
+    `runtime.create_run` refuses to start an agent while its row, or `*`, is paused. Resuming keeps
+    the row with `paused` false; the audit trail holds the history."""
+
+    __tablename__ = "agent_controls"
+
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    reason: Mapped[str] = mapped_column(Text)
+    changed_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    changed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), default=utcnow
+    )

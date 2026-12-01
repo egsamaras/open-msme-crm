@@ -28,7 +28,7 @@ from app.models.enums import DocumentType, EwsStatus, EwsTrigger, KybStatus, Ver
 from app.services import audit
 from app.services.ews_rules import renewal_complete
 from app.services.kyb import ExtractedFields, ExtractedOwner, reconcile, text_from_upload, validate
-from tests.conftest import login
+from tests.conftest import assert_guards_passed, login
 
 GULF_SPICE = sid("company", "gulf-spice")  # seeded UBO declaration disagrees with the register
 GULF_SPICE_UBO = sid("doc", "gulf-spice", "ubo")
@@ -246,11 +246,13 @@ async def test_seeded_ubo_mismatch_proposes_a_register_update_for_compliance(
         "propose_kyb_update",
     ]
     assert run["result"]["document_id"] == str(GULF_SPICE_UBO)
+    assert_guards_passed(run, "extraction_grounding")  # every owner and percentage is in the text
     assert (await client.post(f"/api/documents/{GULF_SPICE_UBO}/check")).status_code == 409
 
     item = await _approval(client, run["id"])
     assert item["action_type"] == "UPDATE_KYB_RECORD" and item["four_eyes"] is True
     assert item["can_review"] is False and "compliance officer" in item["review_blocker"]
+    assert item["guard_warnings"] == []
     assert len(item["proposed_payload"]["discrepancies"]) == 3
     declared = {o["full_name"]: D(o["ownership_pct"]) for o in item["proposed_payload"]["owners"]}
     assert sorted(declared.values()) == [D(15), D(35), D(50)]
@@ -293,6 +295,7 @@ async def test_clean_licence_is_verified_without_an_approval(
     assert r.status_code == 202, r.text
     run = await _run(client, r.json()["id"])
     assert run["status"] == "COMPLETED" and run["result"]["outcome"] == "verified"
+    assert_guards_passed(run, "extraction_grounding")
     assert [e["node"] for e in run["trace"] if e["type"] == "node"][-2:] == [
         "mark_verified",
         "summarise",

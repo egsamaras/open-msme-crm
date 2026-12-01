@@ -13,6 +13,7 @@ from app.agents.graphs import briefing, ews
 from app.core.config import get_settings
 from app.db.seed import seed, sid
 from app.models import (
+    AgentControl,
     AgentRun,
     ApprovalItem,
     AuditEvent,
@@ -120,6 +121,9 @@ async def test_reset_wipes_activity_and_reseeds(client: AsyncClient, session: As
     assert await _count(session, AgentRun) > 0
     assert await _count(session, ApprovalItem) > 0
     assert await _count(session, AuditEvent) > 0
+    # A reset leaves agents running: it clears any pause (agent_controls is a public table).
+    await session.merge(AgentControl(scope="*", paused=True, reason="Paused before the reset"))
+    await session.commit()
     await session.rollback()  # an open transaction here would hold the reset's table locks
 
     r = await client.post("/api/dev/reset")
@@ -129,6 +133,8 @@ async def test_reset_wipes_activity_and_reseeds(client: AsyncClient, session: As
     session.expire_all()
     assert await _count(session, AgentRun) == 0
     assert await _count(session, ApprovalItem) == 0
+    assert await _count(session, AgentControl) == 0
+    assert (await client.get("/api/info")).json()["agents"]["paused"] == []
     # The new trail holds one event: who started the demo over. The chain verifies from there.
     events = list(await session.scalars(select(AuditEvent)))
     assert [(e.seq, e.action) for e in events] == [(1, "dev.reset")]

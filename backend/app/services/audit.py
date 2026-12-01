@@ -22,7 +22,8 @@ GENESIS_HASH = "0" * 64
 _LOCK_KEY = 0x4155444954  # "AUDIT"
 
 
-def _default(value: Any) -> str:
+def json_default(value: Any) -> str:
+    """How audit payloads (and prompt facts) write values JSON has no type for."""
     if isinstance(value, Decimal | uuid.UUID):
         return str(value)
     if isinstance(value, datetime):
@@ -31,7 +32,7 @@ def _default(value: Any) -> str:
 
 
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=_default)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=json_default)
 
 
 def compute_hash(prev_hash: str, body: dict[str, Any]) -> str:

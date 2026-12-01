@@ -14,7 +14,7 @@ from app.models import AuditEvent, Deal, Document, FinancialSnapshot, Task
 from app.models.enums import DealStage, DocumentType, PeriodType, Product
 from app.services import audit
 from app.services import financial_math as fm
-from tests.conftest import login
+from tests.conftest import assert_guards_passed, login
 
 GULF_SPICE_DEAL = sid("deal", "gulf-spice")  # term loan, in underwriting
 OASIS_DEAL = sid("deal", "oasis-clinics")  # working capital, in underwriting
@@ -117,6 +117,7 @@ async def test_memo_is_drafted_from_computed_ratios_and_waits_for_credit(
     assert str(expected) in analysis
     assert result["benchmark"]["industry"] == "Wholesale and retail trade"
     assert {r["kind"] for r in run["cited_records"]} >= {"Deal", "Account", "Financial snapshot"}
+    assert_guards_passed(run, "pseudonymisation", "number_grounding")
 
     item = await _approval(client, run["id"])
     assert item["action_type"] == "SUBMIT_CAM" and item["four_eyes"] is True
@@ -157,6 +158,15 @@ async def test_credit_officer_edits_and_submits_the_memo(
     assert r.status_code == 200, r.text
     assert r.json()["status"] == "EDITED_AND_APPROVED"
     assert r.json()["run"]["status"] == "COMPLETED"
+    # What the reviewer changed: the one section, by its key (SPEC 4.1, rule 13).
+    last = payload["sections"][-1]
+    assert r.json()["edits"] == [
+        {
+            "path": f"sections[{last['key']}].body",
+            "before": last["body"],
+            "after": sections[-1]["body"],
+        }
+    ]
 
     session.expire_all()
     deal = await session.get(Deal, GULF_SPICE_DEAL)

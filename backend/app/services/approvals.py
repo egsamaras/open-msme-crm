@@ -4,7 +4,7 @@ import uuid
 from collections.abc import Iterable
 
 from app.models import AgentRun, ApprovalItem, User
-from app.models.enums import FOUR_EYES_ROLES, ApprovalStatus, Role
+from app.models.enums import FOUR_EYES_ROLES, ActionType, ApprovalStatus, Role
 from app.services.access import can_see_run
 
 ROUTINE_ROLES = frozenset({Role.RM, Role.ADMIN})
@@ -17,12 +17,22 @@ ROLE_NAMES = {
 }
 
 
+def roles_for(action: ActionType) -> frozenset[Role]:
+    """The roles that may review a proposal of `action` (the agent register reads this too)."""
+    return FOUR_EYES_ROLES.get(action, ROUTINE_ROLES)
+
+
+def four_eyes_for(action: ActionType) -> bool:
+    """Whether the reviewer of `action` must be someone other than the run's initiator."""
+    return action in FOUR_EYES_ROLES
+
+
 def required_roles(item: ApprovalItem) -> frozenset[Role]:
-    return FOUR_EYES_ROLES.get(item.action_type, ROUTINE_ROLES)
+    return roles_for(item.action_type)
 
 
 def is_four_eyes(item: ApprovalItem) -> bool:
-    return item.action_type in FOUR_EYES_ROLES
+    return four_eyes_for(item.action_type)
 
 
 def review_blocker(item: ApprovalItem, user: User) -> str | None:

@@ -7,6 +7,18 @@ export const AGENT_LABEL: Record<string, string> = {
   cam_draft: 'Credit memo drafter',
 }
 
+export const ACTION_LABEL: Record<string, string> = {
+  CREATE_TASK: 'Create a task',
+  SEND_EMAIL: 'Send an email (simulated)',
+  ESCALATE_EWS: 'Escalate an early-warning alert',
+  SUBMIT_CAM: 'Submit a credit memo',
+  FLAG_KYB: 'Flag a KYB issue',
+  UPDATE_KYB_RECORD: 'Update a KYB record',
+}
+
+/** The first seven characters of a SHA-256, as git shows a commit. */
+export const shortHash = (hash: string | null | undefined): string | null => (hash ? hash.slice(0, 7) : null)
+
 /** Roles that may start a portfolio scan (the server enforces this). */
 export const SCAN_ROLES = new Set(['RM', 'CREDIT_OFFICER', 'ADMIN'])
 

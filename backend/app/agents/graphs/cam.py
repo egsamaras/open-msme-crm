@@ -17,6 +17,8 @@ from langgraph.graph import START, StateGraph
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.agents import minimise, prompts
+from app.agents.cards import AgentCard
 from app.agents.context import current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
@@ -33,7 +35,14 @@ from app.models import (
     FinancialSnapshot,
 )
 from app.models.base import utcnow
-from app.models.enums import PRODUCT_LABEL, ActionType, EwsStatus, PeriodType, Product
+from app.models.enums import (
+    PRODUCT_LABEL,
+    ActionType,
+    EwsStatus,
+    PeriodType,
+    Product,
+    Role,
+)
 from app.services import benchmarks
 from app.services import financial_math as fm
 from app.services.pipeline import build_checklist
@@ -299,6 +308,41 @@ async def fetch_benchmarks(state: State) -> State:
     return {"benchmark": out}
 
 
+# What the memo draft may see (app/agents/minimise.py); owner names go to the model as tokens.
+minimise.register(
+    minimise.DataPolicy(
+        task=TASK,
+        fields=(
+            *(f"deal.{k}" for k in ("id", "title", "product", "requested_amount", "stage")),
+            *(
+                f"company.{k}"
+                for k in (
+                    "id",
+                    "name",
+                    "legal_name",
+                    "country",
+                    "industry",
+                    "tier",
+                    "annual_turnover",
+                    "currency",
+                    "risk_rating",
+                    "kyb_status",
+                )
+            ),
+            "facilities",
+            "snapshots",
+            "open_signals",
+            "documents",
+            *(f"owners[].{k}" for k in ("name", "ownership_pct", "is_ubo", "pep", "sanctions")),
+            "calculated",
+            "benchmark",
+        ),
+        people=("owners[].name",),
+        verbatim=("company.name", "company.legal_name"),
+    )
+)
+
+
 def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     ids = {uuid.UUID(facts["deal"]["id"]), uuid.UUID(facts["company"]["id"])}
     for key in ("facilities", "snapshots", "open_signals", "documents"):
@@ -312,16 +356,9 @@ async def draft_cam_sections(state: State) -> State:
     context = {**state["facts"], "calculated": state["ratios"], "benchmark": state["benchmark"]}
     draft = await ctx.generate(
         task=TASK,
-        system=(
-            "You draft credit appraisal memos for SME lending at a bank. Write each section in "
-            "plain, factual prose for a credit committee. Use ONLY the figures in `calculated`, "
-            "`benchmark` and the records given; never compute or estimate a number yourself. Name "
-            "weaknesses plainly and suggest mitigants. The risk grade is the scorecard's; explain "
-            "it, don't change it. Cite the ids of every record you relied on."
-        ),
-        prompt=f"Deal, account and calculated figures (JSON): {context}",
+        render=lambda f: f"Deal, account and calculated figures (JSON): {prompts.to_json(f)}",
         schema=CamDraft,
-        context=context,
+        facts=context,
         allowed_sources=_allowed(state["facts"]),
     )
     body = draft.model_dump(mode="json")
@@ -362,7 +399,29 @@ def propose_submission(state: dict[str, Any]) -> Proposal:
     }
 
 
-@register_graph(AGENT)
+CARD = AgentCard(
+    title="Credit memo drafter",
+    purpose=(
+        "Drafts the six sections of a credit memo for a deal in credit underwriting. Ratios, "
+        "pro-forma DSCR and an indicative scorecard grade come from tested code and benchmarks "
+        "from a static table; the model writes the cited narrative. A credit officer who did not "
+        "start the run edits and submits it."
+    ),
+    owner_role=Role.CREDIT_OFFICER,
+    llm_tasks=(TASK,),
+    proposes=(ActionType.SUBMIT_CAM,),
+    limitations=(
+        "The scorecard grade is indicative: a fixed formula over a few ratios, not a calibrated "
+        "rating model. Benchmarks are a static table, not market data.",
+        "number_grounding warns rather than blocks: a figure the model was not given reaches the "
+        "credit officer, who must acknowledge the warning before approving.",
+        "Owner names go to the model as tokens; company names, amounts and record ids are sent "
+        "as they are.",
+    ),
+)
+
+
+@register_graph(AGENT, card=CARD)
 def build() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(State)
     g.add_node("gather_deal_and_exposure", gather_deal_and_exposure)

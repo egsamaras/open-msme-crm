@@ -21,6 +21,9 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   // RM edits and approves the simulated email to Falcon Steel.
   await page.getByRole('link', { name: 'Review the proposals' }).click()
   const email = approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')
+  // Which model and prompt drafted it; the mock trips no guard, so there's nothing to acknowledge.
+  await expect(email).toContainText(/Drafted by mock · ews_review\.draft v\d+ · [0-9a-f]{7}/)
+  await expect(email.getByRole('checkbox', { name: 'I have reviewed these warnings' })).toHaveCount(0)
   await email.getByLabel('Subject').fill('Quick catch-up this week?')
   await email.getByRole('button', { name: 'Approve with my edits' }).click()
   await expect(email).toHaveCount(0)
@@ -42,6 +45,9 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   await expect(approvalCard(page, 'Escalate an early-warning alert', 'Dunes Freight')).toContainText('Approved by Omar Faris')
   const sent = approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')
   await expect(sent).toContainText('Edited and approved by Layla Rahman')
+  // The decided card shows the reviewer's change, field by field (the server's diff).
+  const changes = sent.getByRole('region', { name: 'What the reviewer changed' })
+  await expect(changes.getByRole('listitem', { name: 'Changed subject' })).toContainText('Approved: Quick catch-up this week?')
 
   // The approved email's simulated copy, opened on the account's Interactions tab.
   await sent.getByRole('link', { name: 'View simulated email' }).click()

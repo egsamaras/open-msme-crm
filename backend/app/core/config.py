@@ -44,13 +44,23 @@ class Settings(BaseSettings):
 
     seed_password: str = "demo1234"
 
+    # Governance page only: an ILLUSTRATIVE price per 1,000 LLM tokens, to show what a token count
+    # might cost. Not a real price; unset (the default) shows no cost at all.
+    governance_cost_per_1k_tokens: Decimal | None = Field(default=None, ge=0)
+
     @field_validator("jwt_secret", mode="before")
     @classmethod
     def _blank_secret_means_dev_default(cls, v: object) -> object:
         # `JWT_SECRET=` in .env must never mean "sign with an empty key".
         return _DEV_SECRET if v in (None, "") else v
 
-    @field_validator("llm_base_url", "anthropic_api_key", "openai_api_key", mode="before")
+    @field_validator(
+        "llm_base_url",
+        "anthropic_api_key",
+        "openai_api_key",
+        "governance_cost_per_1k_tokens",
+        mode="before",
+    )
     @classmethod
     def _blank_is_none(cls, v: object) -> object:
         return None if v == "" else v

@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import runtime
+from app.agents import minimise, prompts, runtime
+from app.agents.cards import AgentCard
 from app.agents.context import current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
@@ -32,7 +33,14 @@ from app.core.config import get_settings
 from app.db.session import get_sessionmaker
 from app.models import AgentRun, ApprovalItem, Company, Contact, EarlyWarningSignal, User
 from app.models.base import utcnow
-from app.models.enums import ActionType, DocumentType, EwsStatus, EwsTrigger, Severity
+from app.models.enums import (
+    ActionType,
+    DocumentType,
+    EwsStatus,
+    EwsTrigger,
+    Role,
+    Severity,
+)
 from app.services import audit
 from app.services.access import can_see
 from app.services.ews_rules import documents_in_force, evaluate, load_inputs, worst
@@ -194,6 +202,10 @@ async def create_ews_records(state: ScanState) -> ScanState:
     async with get_sessionmaker()() as session:
         # One scan writes signals at a time, so two concurrent scans can't double-insert.
         await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('ews_scan'))"))
+        # A pause since the scan started fails it here, before it writes anything. Once past this
+        # check the scan is a run under way, which a pause doesn't kill: fan_out starts the reviews
+        # for the signals written here without checking again, so none is left without one.
+        await runtime.ensure_can_start(session, SCAN)
         for company_id, items in state["findings"].items():
             cid = uuid.UUID(company_id)
             open_signals = list(
@@ -291,6 +303,8 @@ async def fan_out(state: ScanState) -> ScanState:
                 user_id=ctx.user_id,
                 company_id=cid,
                 parent_run_id=ctx.run_id,
+                # create_ews_records checked the pause for the scan and the reviews it starts.
+                parent_checked=True,
             )
             company = await session.get(Company, cid)
             assert company is not None
@@ -319,7 +333,29 @@ async def fan_out(state: ScanState) -> ScanState:
     return {"result": result}
 
 
-@register_graph(SCAN)
+SCAN_CARD = AgentCard(
+    title="Portfolio scan",
+    purpose=(
+        "Checks the accounts its starter can see against fixed early-warning rules (balance "
+        "drop, sustained utilisation, bounced cheques, licence or CR expiry, covenant breaches) "
+        "and starts one early-warning review per company with new signals, or open ones now high "
+        "or critical that were never escalated. No model is involved."
+    ),
+    owner_role=Role.CREDIT_OFFICER,
+    writes_without_approval=(
+        "Creates early-warning signals and refreshes the metrics of open ones (rules, no model).",
+        "Marks open expiry signals whose document is no longer in force.",
+        "Starts one early-warning review run per flagged company.",
+    ),
+    limitations=(
+        "Rule thresholds are fixed configuration values, not tuned on outcomes.",
+        "An RM's scan covers only their own accounts; cron, credit-officer and admin scans cover "
+        "the bank.",
+    ),
+)
+
+
+@register_graph(SCAN, card=SCAN_CARD, starts=(REVIEW,))
 def build_scan() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(ScanState)
     g.add_node("scan_portfolio", scan_portfolio)
@@ -386,6 +422,38 @@ class OutreachDraft(BaseModel):
     source_record_ids: list[uuid.UUID]
 
 
+# What each LLM call may see (app/agents/minimise.py). The contact's email is not among them: the
+# outreach's to_address comes from state, never from the model.
+_PEOPLE = ("relationship_manager", "contact.name")
+_SIGNAL_FIELDS = ("signals[].id", "signals[].trigger", "signals[].severity", "signals[].metrics")
+minimise.register(
+    minimise.DataPolicy(
+        task=f"{REVIEW}.root_cause",
+        fields=("company.id", "company.name", "company.currency", *_SIGNAL_FIELDS),
+        people=_PEOPLE,
+        verbatim=("company.name",),
+    )
+)
+minimise.register(
+    minimise.DataPolicy(
+        task=f"{REVIEW}.draft",
+        fields=(
+            "company.id",
+            "company.name",
+            "company.currency",
+            "relationship_manager",
+            "contact.name",
+            "contact.title",
+            *_SIGNAL_FIELDS,
+            "analysis.summary",
+            "analysis.likely_causes",
+        ),
+        people=_PEOPLE,
+        verbatim=("company.name",),
+    )
+)
+
+
 def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     ids = {uuid.UUID(facts["company"]["id"])}
     for sig in facts["signals"]:
@@ -445,14 +513,9 @@ async def analyse_root_cause(state: ReviewState) -> ReviewState:
     facts = state["context"]
     out = await ctx.generate(
         task=f"{REVIEW}.root_cause",
-        system=(
-            "You are a credit risk analyst at a bank. Explain the likely root cause of these "
-            "early-warning signals for a small business. Use only the figures given; never compute "
-            "new numbers. Say what is uncertain. Cite the record ids you relied on."
-        ),
-        prompt=f"Signals and account facts (JSON): {facts}",
+        render=lambda f: f"Signals and account facts (JSON): {prompts.to_json(f)}",
         schema=RootCause,
-        context=facts,
+        facts=facts,
         allowed_sources=_allowed(facts),
     )
     async with get_sessionmaker()() as session:
@@ -466,31 +529,42 @@ async def analyse_root_cause(state: ReviewState) -> ReviewState:
     return {"analysis": out.model_dump(mode="json")}
 
 
+# The draft fields each route's proposal uses (propose_escalation / _outreach / _call); the
+# guards check only these, so wording or figures in a field the route never shows can't fail or
+# gate it.
+ROUTE_FIELDS: dict[str, tuple[str, ...]] = {
+    "escalation": ("escalation_summary", "call_task_title"),
+    "outreach": ("email_subject", "email_body"),
+    "call": ("call_task_title",),
+}
+
+
+def _route(context: dict[str, Any]) -> str:
+    """Which approval the review proposes: escalation, outreach (the email) or call."""
+    if {s["severity"] for s in context["signals"]} & ESCALATE:
+        return "escalation"
+    contact = context["contact"]
+    return "outreach" if contact and contact.get("email") else "call"
+
+
 async def draft_outreach(state: ReviewState) -> ReviewState:
     ctx = current()
     facts = {**state["context"], "analysis": state["analysis"]}
     out = await ctx.generate(
         task=f"{REVIEW}.draft",
-        system=(
-            "You draft follow-ups for a bank relationship manager. Write (1) a short, courteous "
-            "email to the client asking to talk, which must NOT reveal internal risk ratings or "
-            "say 'early warning'; (2) a call-task title; (3) a factual note to a credit officer. "
-            "Use only the figures given. Cite the record ids you relied on."
-        ),
-        prompt=f"Facts (JSON): {facts}",
+        render=lambda f: f"Facts (JSON): {prompts.to_json(f)}",
         schema=OutreachDraft,
-        context=facts,
+        facts=facts,
         allowed_sources=_allowed(state["context"]),
+        # Only the chosen route's fields reach a person: the email (and its client-language
+        # check) only on the outreach route, the escalation summary only on the escalation one.
+        shown_fields=ROUTE_FIELDS[_route(state["context"])],
     )
     return {"draft": out.model_dump(mode="json")}
 
 
 def choose_action(state: ReviewState) -> str:
-    severities = {s["severity"] for s in state["context"]["signals"]}
-    if severities & ESCALATE:
-        return "propose_escalation"
-    contact = state["context"]["contact"]
-    return "propose_outreach" if contact and contact.get("email") else "propose_call"
+    return f"propose_{_route(state['context'])}"
 
 
 def _rationale(state: dict[str, Any]) -> str:
@@ -545,7 +619,33 @@ async def summarise(state: ReviewState) -> ReviewState:
     }
 
 
-@register_graph(REVIEW)
+REVIEW_CARD = AgentCard(
+    title="Early-warning review",
+    purpose=(
+        "For one company flagged by the portfolio scan: explains the likely cause of its signals "
+        "and drafts a follow-up. High or critical signals become an escalation to a credit "
+        "officer; others a simulated email to the client contact, or a call task for the RM when "
+        "there is no contact email."
+    ),
+    owner_role=Role.CREDIT_OFFICER,
+    llm_tasks=(f"{REVIEW}.root_cause", f"{REVIEW}.draft"),
+    proposes=(ActionType.ESCALATE_EWS, ActionType.SEND_EMAIL, ActionType.CREATE_TASK),
+    writes_without_approval=(
+        "Saves the model's root-cause summary on the reviewed signals before any approval, even "
+        "when a guard raised a warning or the draft later fails; briefings for the account then "
+        "show it to the model as the signals' root cause.",
+    ),
+    limitations=(
+        "The root cause is the model's reading of the signal values it is given; it sees no other "
+        "data about the company.",
+        "client_language blocks a fixed list of internal terms; other unsuitable wording is left "
+        "to the reviewer.",
+        "Approved emails are saved to the outbox as SIMULATED; nothing is sent.",
+    ),
+)
+
+
+@register_graph(REVIEW, card=REVIEW_CARD)
 def build_review() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(ReviewState)
     g.add_node("load_signals", load_signals)
@@ -638,7 +738,7 @@ def _mock_draft(facts: dict[str, Any]) -> OutreachDraft:
     return OutreachDraft(
         email_subject=f"Catching up on {name}'s banking needs",
         email_body=(
-            f"Dear {contact.split()[0] if contact != 'team' else 'team'},\n\n"
+            f"Dear {minimise.first_name(contact) if contact != 'team' else 'team'},\n\n"
             "I hope business is going well. I'd like to set up a short call this week to hear how "
             "trading has been recently and whether your current facilities still fit your "
             "needs.\n\n"

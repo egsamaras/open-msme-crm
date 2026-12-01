@@ -7,6 +7,7 @@ database) before anything can change, and any change still needs a compliance of
 
 import io
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
@@ -22,6 +23,15 @@ MAX_UPLOAD_BYTES = 1_000_000
 MAX_TEXT_CHARS = 20_000
 ALLOWED_SUFFIXES = (".txt", ".json", ".pdf")
 EXPIRING_DOC_TYPES = frozenset({DocumentType.TRADE_LICENSE, DocumentType.CR_CERTIFICATE})
+FIELD_LABELS = {
+    "cr_number": "CR number",
+    "legal_name": "legal name",
+    "expiry_date": "expiry date",
+    "period_end": "period end",
+    "revenue": "revenue",
+    "ebitda": "EBITDA",
+    "owners": "ownership list",
+}
 FINANCIAL_TOLERANCE_PCT = Decimal(10)
 OWNERSHIP_TOLERANCE_PCT = Decimal("0.5")
 
@@ -121,6 +131,7 @@ def reconcile(
     fields: ExtractedFields,
     problems: list[str],
     company: dict[str, Any],
+    unreadable: Sequence[str] = (),
     owners: list[dict[str, Any]],
     annual_revenue: Decimal | None,
     annual_ebitda: Decimal | None,
@@ -129,9 +140,20 @@ def reconcile(
     expiry_warning_days: int = 30,
     max_validity_years: int = 5,
 ) -> Reconciliation:
-    """Compare a document's extracted fields with what the bank holds."""
+    """Compare a document's extracted fields with what the bank holds.
+
+    `unreadable` names the fields whose extracted value wasn't in the document text (the
+    extraction_grounding guard dropped them): each is a discrepancy, so a person decides."""
     r = Reconciliation()
     r.discrepancies += [{"kind": "invalid", "detail": p} for p in problems]
+    r.discrepancies += [
+        {
+            "kind": "unreadable",
+            "detail": f"the {FIELD_LABELS.get(name, name)} read from it is not in the "
+            "document text",
+        }
+        for name in unreadable
+    ]
 
     if fields.cr_number and fields.cr_number.strip() != company["cr_number"]:
         r.discrepancies.append(
@@ -148,9 +170,10 @@ def reconcile(
         # go to a person.
         expiry = fields.expiry_date
         if expiry is None:
-            r.discrepancies.append(
-                {"kind": "missing_expiry", "detail": "no expiry date could be read"}
-            )
+            if "expiry_date" not in unreadable:  # an unreadable one is already a discrepancy
+                r.discrepancies.append(
+                    {"kind": "missing_expiry", "detail": "no expiry date could be read"}
+                )
         elif expiry > _years_after(today, max_validity_years):
             r.discrepancies.append(
                 {

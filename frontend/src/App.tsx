@@ -12,6 +12,8 @@ import { NotFoundPage, RouteError } from '@/pages/ErrorPages'
 // Chart-heavy pages load on demand to keep the first load small.
 const AccountPage = lazy(() => import('@/pages/account/AccountPage').then((m) => ({ default: m.AccountPage })))
 const ApprovalsPage = lazy(() => import('@/pages/approvals/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })))
+const AgentRegisterPage = lazy(() => import('@/pages/AgentRegisterPage').then((m) => ({ default: m.AgentRegisterPage })))
+const GovernancePage = lazy(() => import('@/pages/GovernancePage').then((m) => ({ default: m.GovernancePage })))
 const AuditPage = lazy(() => import('@/pages/AuditPage').then((m) => ({ default: m.AuditPage })))
 const RiskPage = lazy(() => import('@/pages/risk/RiskPage').then((m) => ({ default: m.RiskPage })))
 const PipelinePage = lazy(() => import('@/pages/pipeline/PipelinePage').then((m) => ({ default: m.PipelinePage })))
@@ -36,6 +38,8 @@ function buildRouter(user: User) {
             { path: 'risk', element: <Lazy><RiskPage /></Lazy> },
             { path: 'approvals', element: <Lazy><ApprovalsPage /></Lazy> },
             { path: 'audit', element: <Lazy><AuditPage /></Lazy> },
+            { path: 'agents', element: <Lazy><AgentRegisterPage /></Lazy> },
+            { path: 'governance', element: <Lazy><GovernancePage /></Lazy> },
             { path: '*', element: <NotFoundPage /> },
           ],
         },

@@ -19,12 +19,41 @@ export function useMe() {
   })
 }
 
+export const infoKey = ['info'] as const
+
+/**
+ * Settings and the agent kill switch's state, refetched every 30 s so a pause shows everywhere.
+ * Public, so the pause reasons come only while signed in (null otherwise).
+ */
 export function useAppInfo() {
   return useQuery({
-    queryKey: ['info'],
+    queryKey: infoKey,
     queryFn: async () => unwrap(await api.GET('/api/info')),
-    staleTime: Infinity,
+    staleTime: 30_000,
+    refetchInterval: 30_000,
   })
+}
+
+/**
+ * Why `agent` can't start right now (the kill switch), or null when it can. Cosmetic: the server
+ * refuses the start with 503 anyway.
+ */
+export function useStartBlocked(agent: string): string | null {
+  // `agents?.`: a page must never crash on the banner's data, even from an unexpected answer.
+  return useAppInfo().data?.agents?.blocked[agent] ?? null
+}
+
+/**
+ * Why proposals of `agent` can't be approved right now (it, or every agent, is paused), or null.
+ * Rejecting is always allowed. Cosmetic: the server answers an approval with 409 anyway.
+ */
+export function useApprovalPaused(agent: string): string | null {
+  const paused = useAppInfo().data?.agents?.paused ?? []
+  const notice = paused.find((p) => p.agent_name === null) ?? paused.find((p) => p.agent_name === agent)
+  if (!notice) return null
+  const who = notice.agent_name === null ? 'All agents are' : `${notice.title} is`
+  const why = notice.reason ? ` (${notice.reason.replace(/[ .]+$/, '')})` : ''
+  return `${who} paused${why}, so this can't be approved yet. You can still reject it.`
 }
 
 export function usePersonas(enabled: boolean) {
@@ -42,6 +71,8 @@ function useSetUser() {
     // A different user can see different data: drop everything cached, then set the user.
     qc.removeQueries({ predicate: (q) => q.queryKey[0] !== 'info' && q.queryKey[0] !== 'auth' })
     qc.setQueryData(meKey, user)
+    // /api/info gives the pause reasons only to a signed-in caller, so refetch it for the new session.
+    void qc.invalidateQueries({ queryKey: infoKey })
   }
 }
 
@@ -87,6 +118,8 @@ export function useResetDemo(beforeReload?: () => void | Promise<void>) {
       // persona switch would land in a query nobody watches and the screen would not change.
       const keep = new Set(['info', 'auth', 'resets'])
       await qc.resetQueries({ predicate: (q) => !keep.has(String(q.queryKey[0])) })
+      // Kept so the dev flags don't flicker, but refetched: a reset clears every agent pause.
+      await qc.invalidateQueries({ queryKey: infoKey })
       // Remount the pages too, so local state such as the scan panel's run doesn't outlive the data.
       qc.setQueryData<number>(resetsKey, (n) => (n ?? 0) + 1)
     },

@@ -31,6 +31,12 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | **Every claim is cited** | Agent outputs carry the ids of the database records they used; unknown ids are rejected. |
 | **Tamper-evident audit** | Append-only table (a Postgres trigger blocks UPDATE, DELETE and TRUNCATE), with a SHA-256 hash chain you can verify. |
 | **Untrusted documents stay untrusted** | Text pulled from uploaded files is treated as data; the extraction step has no tools that write. |
+| **Every prompt is versioned and every call traced** | System prompts are files in `backend/app/agents/prompts/` with an id, a version and a SHA-256 fingerprint. Each model call's trace keeps that fingerprint, the output schema's hash, the model and parameters, the prompts sent and the raw answer (capped at 8,000 characters each), token use and any error, failed calls included; every approval card says which model and prompt version drafted it. **Inspect what the agent did** shows it all. |
+| **Output guards** | Deterministic checks on every model answer, after the citation check. Blocking (the run fails, no person sees the draft): internal risk wording in a client email (`client_language`) and a name token that can't be restored (`pseudonymisation`). Warning: a figure in a memo, review or briefing that isn't one the model was given (`number_grounding`), and a KYB value not found in the document (`extraction_grounding`, which also drops the value, so the document goes to compliance). An approval with warnings shows them, and the reviewer must tick **I have reviewed these warnings** to approve (409 otherwise); the acknowledgement goes into the audit event. |
+| **Only the data a task needs leaves** | Each LLM task has an allowlist of fields (`backend/app/agents/minimise.py`); anything else is cut before the prompt is built. In the pseudonymised tasks, people's names (contacts, owners, the RM), first names, surnames and their parts on their own included, go to the model as tokens such as `[PERSON_1]` and come back as exactly the words they replaced, and email addresses and international phone numbers in free text are removed (a local-format phone number is not recognised). The trace's manifest records the field paths sent (not their values), how many were withheld and how many people were masked, shown as **Sent to the model** in the inspection drawer. KYB extraction (the document is the data to extract) and the development-only demo follow-up (its facts hold no person names) are the tasks not pseudonymised, and their policies say why; KYB extraction sends the document text as written, contact details included. |
+| **Every agent has a model card** | The [agent register](docs/AGENT_REGISTER.md) lists each agent's prompts (version and SHA-256), the data it may send to a model, pseudonymisation, guards, the actions it may propose and who approves them. It is generated from the code, served at `GET /api/agents/register` and shown on the Agent register page; CI fails if it is out of date, and an agent can't call a task or propose an action its card leaves out. |
+| **A kill switch for agents** | An admin can pause every agent, or one, with a reason, from the Agent register page (`POST /api/agents/controls/pause` and `/resume`). A paused agent starts nothing (503 on every start button and API route, and the cron scan exits), its pending approvals can be rejected but not approved, every page shows a banner, and each pause and resume is a hash-chained audit event. |
+| **Overrides are measured** | The Governance page (compliance and admin; `GET /api/governance/metrics`) shows, per agent and action, how often people approved a draft as is, edited it or rejected it, how long decisions took, the fields reviewers change most, why runs failed (citation, guard, pseudonymisation) and token use. Every edited approval shows what the reviewer changed, field by field. Deterministic counts; no model involved. |
 | **Runs without an API key** | Mock mode runs the real graphs, checkpointer and approvals with deterministic LLM output. Swap in Anthropic, or any OpenAI-compatible endpoint (vLLM, Ollama) to keep data in-house. |
 
 ## The four agents
@@ -70,6 +76,8 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | **KYB four-eyes.** Deterministic findings, an editable register, a second person decides. | **Briefing co-pilot.** Rules pick the products; the model writes the pitch. |
 | ![Command centre with KPIs, approvals waiting and the portfolio scan](docs/screenshots/command-centre.png) | ![Audit trail with hash-chain verification](docs/screenshots/audit-trail.png) |
 | **Command centre.** | **Tamper-evident audit trail.** |
+| ![The agent register: a model card per agent with its data policy, guards, approvers and the kill switch](docs/screenshots/agent-register.png) | ![Governance metrics: approve, edit and reject rates per agent, time to decision, guard warnings and model usage](docs/screenshots/governance.png) |
+| **Agent register.** A model card per agent, generated from the code, with a kill switch. | **Governance.** What reviewers did with the drafts, from approvals and run traces. |
 
 Regenerate them with `npm run screenshots` (from `frontend/`).
 
@@ -160,15 +168,26 @@ to the right persona and open the right page.
 5. Any account: **Prepare briefing**. Then open **Audit trail** as compliance and re-check the
    hash chain.
 
+Optionally, still as compliance, open **Governance** (period: All time) to see what reviewers did
+with the drafts, including the memo section you edited in step 3, and **Agent register** for each
+agent's model card. As the admin (**View as**), pause an agent there and watch its start button
+switch off.
+
 **Add task** under My tasks on the Command centre adds a task of your own. **Reset demo data** in
 the header (development only) starts the whole tour over.
 
 **Inspect what the agent did** on any run shows each step, every tool input and output, and the
 records the model cited.
 
-The scan also runs from cron: `uv run python -m app.jobs.ews_scan` (from `backend/`).
+The scan also runs from cron: `uv run python -m app.jobs.ews_scan` (from `backend/`). While the scan, the
+early-warning review or every agent is paused, it starts nothing, prints why and exits with status 1;
+a scan that ends FAILED (say, paused just after it started) also exits with status 1 and prints why.
+Its summary counts only the reviews that reached an approval as waiting; a review that failed (a
+blocking guard, say) is listed on stderr with its error, and the job exits with status 1.
 
 Copy `.env.example` to `.env` to change anything; every setting has a safe development default.
+`GOVERNANCE_COST_PER_1K_TOKENS` (unset by default) puts an illustrative cost beside the token
+counts on the Governance page; it is not a real price.
 
 To start the demo over, `uv run python -m app.db.reset --yes` (from `backend/`) wipes the database,
 migrates and seeds it again. It refuses to run in production.
@@ -214,11 +233,16 @@ The end-to-end suite resets its own database, starts the API (mock LLM) on port 
 resolve; draft a credit memo → credit officer edits and submits; KYB check → compliance updates the
 register, plus an upload with hidden instructions; briefing → audit chain; error states; and the
 development demo helpers (one-click sign-in, tour card, reviewer hand-off, outbox, new deal, new
-task, reset). Run
+task, reset); and the governance controls (agent register, kill switch, the model call in the
+inspection drawer, Governance metrics after an edit-and-approve). Run
 `npx playwright install chromium` once first.
 
 Backend tests run against a real Postgres database (`crm_test`, created by Docker Compose): they
 apply the real migrations and seed, and check that the schema matches the models.
+
+After changing an agent's card, prompt, data policy or approval rules, regenerate the agent
+register with `uv run python -m app.agents.register_doc` (from `backend/`) and commit
+[`docs/AGENT_REGISTER.md`](docs/AGENT_REGISTER.md); CI runs it with `--check`.
 
 [`SPEC.md`](SPEC.md) is the full specification. [`CLAUDE.md`](CLAUDE.md) holds the working rules
 for AI coding assistants (and humans) contributing to the repo.
@@ -236,6 +260,8 @@ for AI coding assistants (and humans) contributing to the repo.
 - Not production banking software: no SSO, no core-banking integration, no real email, no
   regulatory certification, and no claim of compliance with any regulator's rules.
 - No real customer data, ever. If you point it at an external model, don't send it real data.
+  Each LLM call sends only an allowlist of fields, with people's names swapped for tokens
+  (`app/agents/minimise.py`); that reduces what leaves, it doesn't make real data safe to send.
 - Credit decisions are always made by people. The system drafts and routes; it never approves.
 
 ## License

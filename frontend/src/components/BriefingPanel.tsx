@@ -1,7 +1,9 @@
 import { Sparkles, X } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useAgentRun, useRunStream, useStartBriefing } from '@/api/agents'
+import { useStartBlocked } from '@/auth'
 import { InspectionDrawer, TraceTimeline } from '@/components/InspectionDrawer'
+import { PausedNote } from '@/components/PausedNote'
 import { Badge, ErrorState } from '@/components/ui'
 import { HEALTH, type Briefing } from '@/lib/briefing'
 import { PRODUCT_LABEL } from '@/lib/format'
@@ -49,6 +51,8 @@ function BriefingView({ b }: { b: Briefing }) {
 /** Button that starts a briefing and opens the panel. Started on click, not in an effect. */
 export function BriefingButton({ companyId, companyName }: { companyId: string; companyName: string }) {
   const start = useStartBriefing(companyId)
+  const blocked = useStartBlocked('briefing')
+  const pausedId = useId()
   const [open, setOpen] = useState(false)
   const begin = () => {
     setOpen(true)
@@ -56,13 +60,18 @@ export function BriefingButton({ companyId, companyName }: { companyId: string; 
   }
   return (
     <>
-      <button
-        type="button"
-        onClick={begin}
-        className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-violet-700"
-      >
-        <Sparkles className="size-4" aria-hidden /> Prepare briefing
-      </button>
+      <span className="inline-flex flex-col items-end gap-1">
+        <button
+          type="button"
+          onClick={begin}
+          disabled={blocked !== null}
+          aria-describedby={blocked ? pausedId : undefined}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-violet-700 disabled:opacity-60"
+        >
+          <Sparkles className="size-4" aria-hidden /> Prepare briefing
+        </button>
+        <PausedNote id={pausedId} reason={blocked} className="max-w-xs" />
+      </span>
       {open && (
         <BriefingPanel
           companyName={companyName}

@@ -239,6 +239,67 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Controls
+         * @description The latest pause or resume of every scope ever paused, the global switch first.
+         */
+        get: operations["list_agent_controls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/controls/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause Agents
+         * @description Kill switch: stop one agent (or, with no agent_name, every agent) from starting new runs
+         *     and from applying approvals. Runs already under way go on to their next approval.
+         */
+        post: operations["pause_agents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/controls/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Agents
+         * @description Lift a pause. Resuming one agent doesn't lift the global pause, and the reverse.
+         */
+        post: operations["resume_agents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/ews-scan": {
         parameters: {
             query?: never;
@@ -254,6 +315,26 @@ export interface paths {
          *     approval.
          */
         post: operations["start_ews_scan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Agent Register
+         * @description The model card of every registered agent. Any signed-in user: it holds no customer data.
+         */
+        get: operations["agent_register"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -664,6 +745,27 @@ export interface paths {
         patch: operations["update_signal"];
         trace?: never;
     };
+    "/api/governance/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Governance Metrics
+         * @description Override and rejection analytics across every account (compliance and admin only): no
+         *     customer data, only counts, durations, field names and token totals.
+         */
+        get: operations["governance_metrics"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -688,7 +790,13 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Info */
+        /**
+         * Info
+         * @description Public (the sign-in page reads it), so the pause notices carry no names of staff, and the
+         *     admins' free-text reasons only go to signed-in users: a reason may name a customer or a
+         *     colleague. Signed out, each pause is its scope, title and time, and `blocked` says only what
+         *     is paused.
+         */
         get: operations["info"];
         put?: never;
         post?: never;
@@ -842,11 +950,194 @@ export interface components {
             /** Trading Name */
             trading_name: string | null;
         };
+        /** ActionStats */
+        ActionStats: {
+            action_type: components["schemas"]["ActionType"];
+            /**
+             * Approval Rate Pct
+             * @description approved / decided; null if none
+             */
+            approval_rate_pct: string | null;
+            /**
+             * Approved
+             * @description Approved as proposed
+             */
+            approved: number;
+            /**
+             * Decided
+             * @description approved + edited + rejected
+             */
+            decided: number;
+            /**
+             * Edit Rate Pct
+             * @description edited / decided
+             */
+            edit_rate_pct: string | null;
+            /**
+             * Edited
+             * @description Edited, then approved
+             */
+            edited: number;
+            /**
+             * Median Decision Seconds
+             * @description Proposal to decision, median
+             */
+            median_decision_seconds: number | null;
+            /**
+             * Override Rate Pct
+             * @description (edited + rejected) / decided: how often people did not take the draft as is
+             */
+            override_rate_pct: string | null;
+            /**
+             * P90 Decision Seconds
+             * @description Proposal to decision, 90th percentile
+             */
+            p90_decision_seconds: number | null;
+            /** Pending */
+            pending: number;
+            /**
+             * Proposed
+             * @description Approval items created
+             */
+            proposed: number;
+            /** Rejected */
+            rejected: number;
+            /**
+             * Rejection Rate Pct
+             * @description rejected / decided
+             */
+            rejection_rate_pct: string | null;
+        };
         /**
          * ActionType
          * @enum {string}
          */
         ActionType: "SEND_EMAIL" | "CREATE_TASK" | "ESCALATE_EWS" | "SUBMIT_CAM" | "FLAG_KYB" | "UPDATE_KYB_RECORD";
+        /** AgentCardOut */
+        AgentCardOut: {
+            /**
+             * Data Categories
+             * @description Every category any of its LLM tasks may send
+             */
+            data_categories: string[];
+            /** Development Only */
+            development_only: boolean;
+            /** Development Only Reason */
+            development_only_reason: string | null;
+            /**
+             * Guards
+             * @description Every guard applied to any of its LLM tasks
+             */
+            guards: string[];
+            /** Limitations */
+            limitations: string[];
+            /** Llm Tasks */
+            llm_tasks: components["schemas"]["LlmTaskOut"][];
+            /**
+             * Name
+             * @description Registered graph name, as in AgentRun.agent_name
+             */
+            name: string;
+            owner_role: components["schemas"]["Role"];
+            /** Proposes */
+            proposes: components["schemas"]["ProposedActionOut"][];
+            /**
+             * Providers
+             * @description LLM providers it runs with (LLM_PROVIDER values)
+             */
+            providers: string[];
+            /**
+             * Pseudonymised
+             * @description True if every LLM task is pseudonymised, False if any is not, null if it calls no model
+             */
+            pseudonymised: boolean | null;
+            /** Purpose */
+            purpose: string;
+            /** Title */
+            title: string;
+            /** Writes Without Approval */
+            writes_without_approval: string[];
+        };
+        /** AgentControlIn */
+        AgentControlIn: {
+            /**
+             * Agent Name
+             * @description The agent to pause or resume; null for every agent
+             */
+            agent_name?: string | null;
+            /**
+             * Reason
+             * @description Why, for the audit trail
+             */
+            reason: string;
+        };
+        /**
+         * AgentControlOut
+         * @description The latest pause or resume of one scope.
+         */
+        AgentControlOut: {
+            /**
+             * Agent Name
+             * @description Null for the global switch
+             */
+            agent_name: string | null;
+            /**
+             * Changed At
+             * Format: date-time
+             */
+            changed_at: string;
+            /** Changed By Name */
+            changed_by_name: string | null;
+            /** Paused */
+            paused: boolean;
+            /** Reason */
+            reason: string;
+            /** Title */
+            title: string;
+        };
+        /** AgentPauseNotice */
+        AgentPauseNotice: {
+            /**
+             * Agent Name
+             * @description The paused agent, or null when every agent is
+             */
+            agent_name: string | null;
+            /**
+             * Paused At
+             * Format: date-time
+             */
+            paused_at: string;
+            /**
+             * Reason
+             * @description Why the admin paused it; null for callers who aren't signed in
+             */
+            reason: string | null;
+            /** Title */
+            title: string;
+        };
+        /**
+         * AgentPauseState
+         * @description The kill switch as the UI needs it for its banner and start buttons.
+         */
+        AgentPauseState: {
+            /**
+             * Blocked
+             * @description Why each agent that can't start right now can't, by agent name; the admin's reason is left out for callers who aren't signed in
+             */
+            blocked: {
+                [key: string]: string;
+            };
+            /**
+             * Paused
+             * @description Paused scopes, the global pause first
+             */
+            paused: components["schemas"]["AgentPauseNotice"][];
+        };
+        /** AgentRegisterOut */
+        AgentRegisterOut: {
+            /** Agents */
+            agents: components["schemas"]["AgentCardOut"][];
+        };
         /** AgentRunDetail */
         AgentRunDetail: {
             /** Agent Name */
@@ -924,8 +1215,18 @@ export interface components {
             /** Triggered By Name */
             triggered_by_name: string | null;
         };
+        /** AgentStats */
+        AgentStats: {
+            /** Agent Name */
+            agent_name: string;
+            decisions: components["schemas"]["DecisionStats"];
+            runs: components["schemas"]["RunStats"];
+            /** Title */
+            title: string;
+        };
         /** AppInfo */
         AppInfo: {
+            agents: components["schemas"]["AgentPauseState"];
             /** Default Currency */
             default_currency: string;
             /** Dev Persona Switch */
@@ -960,8 +1261,18 @@ export interface components {
             edited_payload: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Edits
+             * @description What the reviewer changed (proposed vs edited payload, locked fields excluded); empty unless edited_payload is set
+             */
+            edits?: components["schemas"]["FieldEdit"][];
             /** Four Eyes */
             four_eyes: boolean;
+            /**
+             * Guard Warnings
+             * @description Output guard warnings from the run; approving needs acknowledge_warnings
+             */
+            guard_warnings?: components["schemas"]["GuardWarning"][];
             /**
              * Id
              * Format: uuid
@@ -971,6 +1282,8 @@ export interface components {
             initiator_id: string | null;
             /** Initiator Name */
             initiator_name: string | null;
+            /** @description The model and prompt behind the run's latest LLM call; null if it made none */
+            model_fingerprint?: components["schemas"]["ModelFingerprint"] | null;
             /**
              * Outbox Message Id
              * @description The simulated email an approved SEND_EMAIL saved
@@ -1130,6 +1443,19 @@ export interface components {
             /** Threshold */
             threshold: string;
         };
+        /** DataCategoryOut */
+        DataCategoryOut: {
+            /**
+             * Fields
+             * @description Allowlisted paths under it; empty means all of it
+             */
+            fields: string[];
+            /**
+             * Name
+             * @description Top-level key of the facts, e.g. company or signals
+             */
+            name: string;
+        };
         /** DealDetail */
         DealDetail: {
             /** Allowed Stages */
@@ -1237,6 +1563,66 @@ export interface components {
          * @enum {string}
          */
         DealStage: "LEAD" | "QUALIFICATION" | "DOC_COLLECTION" | "CREDIT_UNDERWRITING" | "APPROVAL" | "DISBURSED" | "LOST";
+        /**
+         * DecisionStats
+         * @description What people did with the agents' proposals. Rates are percentages of decided items.
+         */
+        DecisionStats: {
+            /**
+             * Approval Rate Pct
+             * @description approved / decided; null if none
+             */
+            approval_rate_pct: string | null;
+            /**
+             * Approved
+             * @description Approved as proposed
+             */
+            approved: number;
+            /**
+             * Decided
+             * @description approved + edited + rejected
+             */
+            decided: number;
+            /**
+             * Edit Rate Pct
+             * @description edited / decided
+             */
+            edit_rate_pct: string | null;
+            /**
+             * Edited
+             * @description Edited, then approved
+             */
+            edited: number;
+            /**
+             * Median Decision Seconds
+             * @description Proposal to decision, median
+             */
+            median_decision_seconds: number | null;
+            /**
+             * Override Rate Pct
+             * @description (edited + rejected) / decided: how often people did not take the draft as is
+             */
+            override_rate_pct: string | null;
+            /**
+             * P90 Decision Seconds
+             * @description Proposal to decision, 90th percentile
+             */
+            p90_decision_seconds: number | null;
+            /** Pending */
+            pending: number;
+            /**
+             * Proposed
+             * @description Approval items created
+             */
+            proposed: number;
+            /** Rejected */
+            rejected: number;
+            /**
+             * Rejection Rate Pct
+             * @description rejected / decided
+             */
+            rejection_rate_pct: string | null;
+        };
         /** DocumentOut */
         DocumentOut: {
             /**
@@ -1292,6 +1678,20 @@ export interface components {
             risk_grade: number;
             /** Sections */
             sections: components["schemas"]["CamSectionOut"][];
+        };
+        /** EditedField */
+        EditedField: {
+            action_type: components["schemas"]["ActionType"];
+            /**
+             * Count
+             * @description Edited-and-approved items that changed this field
+             */
+            count: number;
+            /**
+             * Path
+             * @description List positions folded to [], e.g. owners[].ownership_pct
+             */
+            path: string;
         };
         /** EwsListItem */
         EwsListItem: {
@@ -1408,6 +1808,114 @@ export interface components {
             /** Utilized Amount */
             utilized_amount: string;
         };
+        /**
+         * FailureKinds
+         * @description Why failed runs failed, read from their trace events.
+         */
+        FailureKinds: {
+            /**
+             * Citation
+             * @description The model cited a record it was not given
+             */
+            citation: number;
+            /**
+             * Guard Block
+             * @description A blocking output guard (e.g. client_language)
+             */
+            guard_block: number;
+            /** Other */
+            other: number;
+            /**
+             * Pseudonymisation
+             * @description A pseudonym token could not be restored
+             */
+            pseudonymisation: number;
+        };
+        /**
+         * FieldEdit
+         * @description One field a reviewer changed before approving (proposed vs edited payload).
+         */
+        FieldEdit: {
+            /**
+             * After
+             * @description As approved; null if the reviewer removed it
+             */
+            after: unknown;
+            /**
+             * Before
+             * @description As the agent proposed it; null if the reviewer added it
+             */
+            before: unknown;
+            /**
+             * Path
+             * @description Where in the payload: `subject`, `sections[risks].body` (CAM sections by key), `owners[1].ownership_pct` (other lists by position)
+             */
+            path: string;
+        };
+        /**
+         * GovernanceMetricsOut
+         * @description Deterministic aggregates over approval items and agent runs (no LLM involved).
+         */
+        GovernanceMetricsOut: {
+            /** Actions */
+            actions: components["schemas"]["ActionStats"][];
+            /** Agents */
+            agents: components["schemas"]["AgentStats"][];
+            /**
+             * Cost Per 1K Tokens
+             * @description GOVERNANCE_COST_PER_1K_TOKENS, if set. ILLUSTRATIVE, not a real price
+             */
+            cost_per_1k_tokens: string | null;
+            decisions: components["schemas"]["DecisionStats"];
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
+            /** Most Edited Fields */
+            most_edited_fields: components["schemas"]["EditedField"][];
+            runs: components["schemas"]["RunStats"];
+            /** Since */
+            since: string | null;
+            /**
+             * Window Days
+             * @description Null: all time
+             */
+            window_days: number | null;
+        };
+        /** GuardOut */
+        GuardOut: {
+            /**
+             * Blocking
+             * @description True: a failure stops the run before a person sees it
+             */
+            blocking: boolean;
+            /** Description */
+            description: string;
+            /**
+             * Name
+             * @description citation_check, pseudonymisation or an app.agents.guards name
+             */
+            name: string;
+        };
+        /**
+         * GuardWarning
+         * @description A non-blocking output guard finding on the run that drafted a proposal.
+         */
+        GuardWarning: {
+            /**
+             * Field
+             * @description Where in the model's output, e.g. summary or owners[0]
+             */
+            field: string;
+            /**
+             * Guard
+             * @description number_grounding or extraction_grounding
+             */
+            guard: string;
+            /** Reason */
+            reason: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1456,12 +1964,105 @@ export interface components {
          * @enum {string}
          */
         KybStatus: "VERIFIED" | "PENDING_RENEWAL" | "FLAGGED";
+        /** LlmTaskOut */
+        LlmTaskOut: {
+            /**
+             * Data Categories
+             * @description What may reach the model, from the task's data policy allowlist
+             */
+            data_categories: components["schemas"]["DataCategoryOut"][];
+            /** Guards */
+            guards: components["schemas"]["GuardOut"][];
+            /**
+             * Mock Handler
+             * @description Whether mock mode has an answer for this task
+             */
+            mock_handler: boolean;
+            /** Not Pseudonymised Reason */
+            not_pseudonymised_reason: string | null;
+            /**
+             * People Masked
+             * @description Field paths whose names become tokens
+             */
+            people_masked: string[];
+            /**
+             * Prompt Hash
+             * @description SHA-256 of the system prompt
+             */
+            prompt_hash: string;
+            /** Prompt Id */
+            prompt_id: string;
+            /** Prompt Version */
+            prompt_version: string;
+            /** Pseudonymised */
+            pseudonymised: boolean;
+            /**
+             * Purpose
+             * @description From the prompt file's front matter
+             */
+            purpose: string;
+            /** Task */
+            task: string;
+        };
+        /**
+         * LlmUsage
+         * @description From the runs' `llm` trace events (failed calls included).
+         */
+        LlmUsage: {
+            /**
+             * Avg Ms Per Call
+             * @description Over the calls that recorded a duration; a call that failed before the provider answered is left out
+             */
+            avg_ms_per_call: number | null;
+            /**
+             * Avg Tokens Per Call
+             * @description Over the calls that recorded token counts; a call that failed before the provider answered is left out
+             */
+            avg_tokens_per_call: number | null;
+            /** Calls */
+            calls: number;
+            /**
+             * Illustrative Cost
+             * @description total_tokens / 1000 x GOVERNANCE_COST_PER_1K_TOKENS. ILLUSTRATIVE, not a real price; null when that setting is unset
+             */
+            illustrative_cost: string | null;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Total Ms */
+            total_ms: number;
+            /** Total Tokens */
+            total_tokens: number;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
             email: string;
             /** Password */
             password: string;
+        };
+        /**
+         * ModelFingerprint
+         * @description Which model and prompt drafted a proposal: the run's latest LLM call.
+         */
+        ModelFingerprint: {
+            /** Model */
+            model: string | null;
+            /**
+             * Prompt Hash
+             * @description SHA-256 of the system prompt
+             */
+            prompt_hash: string | null;
+            /**
+             * Prompt Id
+             * @description Null for a run traced before prompts were versioned
+             */
+            prompt_id: string | null;
+            /** Prompt Version */
+            prompt_version: string | null;
+            /** Provider */
+            provider: string;
         };
         /**
          * MsmeTier
@@ -1546,8 +2147,28 @@ export interface components {
          * @enum {string}
          */
         Product: "WORKING_CAPITAL" | "TERM_LOAN" | "TRADE_FINANCE_LC" | "LETTER_OF_GUARANTEE" | "POS_MERCHANT" | "FX_LINE" | "CASH_MANAGEMENT" | "MURABAHA" | "IJARA";
+        /** ProposedActionOut */
+        ProposedActionOut: {
+            action: components["schemas"]["ActionType"];
+            /**
+             * Approval Roles
+             * @description Roles that may approve it (admin always may)
+             */
+            approval_roles: components["schemas"]["Role"][];
+            /**
+             * Four Eyes
+             * @description The approver must not be the person who started the run
+             */
+            four_eyes: boolean;
+        };
         /** ResolveIn */
         ResolveIn: {
+            /**
+             * Acknowledge Warnings
+             * @description Required to approve (or edit and approve) an item with guard_warnings
+             * @default false
+             */
+            acknowledge_warnings: boolean;
             /**
              * Decision
              * @enum {string}
@@ -1568,6 +2189,34 @@ export interface components {
          * @enum {string}
          */
         Role: "RM" | "CREDIT_OFFICER" | "COMPLIANCE" | "ADMIN";
+        /** RunStats */
+        RunStats: {
+            /**
+             * Approvals With Warnings
+             * @description Proposals whose run raised a warning
+             */
+            approvals_with_warnings: number;
+            /** Failed Runs */
+            failed_runs: number;
+            failures: components["schemas"]["FailureKinds"];
+            /**
+             * Guard Warnings Raised
+             * @description Non-blocking guard findings in the runs
+             */
+            guard_warnings_raised: number;
+            llm: components["schemas"]["LlmUsage"];
+            /** Runs */
+            runs: number;
+            /** Runs By Status */
+            runs_by_status: {
+                [key: string]: number;
+            };
+            /**
+             * Warnings Acknowledged
+             * @description Decisions that recorded acknowledging the warnings (from the audit trail)
+             */
+            warnings_acknowledged: number;
+        };
         /**
          * ScreeningStatus
          * @enum {string}
@@ -2229,6 +2878,92 @@ export interface operations {
             };
         };
     };
+    list_agent_controls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentControlOut"][];
+                };
+            };
+        };
+    };
+    pause_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentControlIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentControlOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentControlIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentControlOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     start_ews_scan: {
         parameters: {
             query?: never;
@@ -2245,6 +2980,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+        };
+    };
+    agent_register: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRegisterOut"];
                 };
             };
         };
@@ -2905,6 +3660,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EwsListItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    governance_metrics: {
+        parameters: {
+            query?: {
+                /** @description Only the last N days; omit for all time */
+                days?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GovernanceMetricsOut"];
                 };
             };
             /** @description Validation Error */

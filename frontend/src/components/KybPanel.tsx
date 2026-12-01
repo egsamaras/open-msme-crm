@@ -3,8 +3,10 @@ import { useEffect, useId, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAgentRun, useRunStream } from '@/api/agents'
+import { useStartBlocked } from '@/auth'
 import { useCheckDocument, useUploadDocument, type DocType } from '@/api/kyb'
 import { TraceTimeline } from '@/components/InspectionDrawer'
+import { PausedNote } from '@/components/PausedNote'
 import { Badge } from '@/components/ui'
 import { DOC_LABEL } from '@/lib/format'
 
@@ -44,16 +46,20 @@ function CheckProgress({ runId, companyId }: { runId: string; companyId: string 
 
 export function CheckButton({ companyId, documentId }: { companyId: string; documentId: string }) {
   const check = useCheckDocument(companyId)
+  const blocked = useStartBlocked('kyb_intake')
+  const pausedId = useId()
   return (
     <div>
       <button
         type="button"
-        disabled={check.isPending || !!check.data}
+        disabled={check.isPending || !!check.data || blocked !== null}
+        aria-describedby={blocked ? pausedId : undefined}
         onClick={() => check.mutate(documentId)}
         className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2 py-0.5 text-xs hover:bg-slate-50 disabled:opacity-60"
       >
         <ShieldCheck className="size-3.5" aria-hidden /> Run KYB check
       </button>
+      {!check.data && <PausedNote id={pausedId} reason={blocked} className="mt-1" />}
       {check.isError && <p role="alert" className="mt-1 text-xs text-rose-700">{check.error.message}</p>}
       {check.data && <CheckProgress runId={check.data.id} companyId={companyId} />}
     </div>
@@ -65,6 +71,7 @@ const DOC_TYPES = Object.keys(DOC_LABEL) as DocType[]
 export function UploadForm({ companyId }: { companyId: string }) {
   const id = useId()
   const upload = useUploadDocument(companyId)
+  const blocked = useStartBlocked('kyb_intake')
   const [docType, setDocType] = useState<DocType>('UBO_DECLARATION')
   const [file, setFile] = useState<File | null>(null)
 
@@ -84,10 +91,11 @@ export function UploadForm({ companyId }: { companyId: string }) {
         </select>
         <label htmlFor={`${id}-file`} className="sr-only">File</label>
         <input id={`${id}-file`} type="file" accept=".txt,.json,.pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} className="text-xs" />
-        <button type="submit" disabled={!file || upload.isPending} className="rounded-lg bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">
+        <button type="submit" disabled={!file || upload.isPending || blocked !== null} aria-describedby={blocked ? `${id}-paused` : undefined} className="rounded-lg bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">
           Upload and check
         </button>
       </div>
+      <PausedNote id={`${id}-paused`} reason={blocked} />
       {upload.isError && <p role="alert" className="text-rose-700">{upload.error.message}</p>}
       {upload.data && <CheckProgress runId={upload.data.id} companyId={companyId} />}
     </form>

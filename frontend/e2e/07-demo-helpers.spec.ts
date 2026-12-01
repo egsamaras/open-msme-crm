@@ -10,7 +10,8 @@ async function resetDemo(page: Page) {
   await expect(page.getByRole('heading', { name: /Good day/ })).toBeVisible()
 }
 
-// Runs last on the shared database: it starts by resetting it, so it doesn't depend on 01-06.
+// Runs after 01-06 on the shared database: it starts by resetting it, so it doesn't depend on them,
+// and it ends with a reset, so 08 starts from a fresh seed.
 test('demo helpers: one-click sign-in, tour, hand-off, outbox, new deal, task and reset', async ({ page }) => {
   // One click on the login page signs in as a seeded persona, no password.
   await page.goto('/')
