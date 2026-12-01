@@ -4,7 +4,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.seed import seed
-from app.models import AuditEvent, Company, FacilityUtilization, FinancialSnapshot
+from app.models import AuditEvent, Company, Contact, FacilityUtilization, FinancialSnapshot
 from app.services import audit
 
 
@@ -71,3 +71,11 @@ async def test_seed_is_idempotent(session: AsyncSession) -> None:
     before = await counts()
     await seed(session)
     assert await counts() == before
+
+
+async def test_each_company_has_two_different_contacts(session: AsyncSession) -> None:
+    rows = (await session.execute(select(Contact.company_id, Contact.full_name))).all()
+    by_company: dict[object, list[str]] = {}
+    for company_id, name in rows:
+        by_company.setdefault(company_id, []).append(name)
+    assert by_company and all(len(set(names)) == len(names) == 2 for names in by_company.values())

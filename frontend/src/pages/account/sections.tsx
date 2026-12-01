@@ -33,6 +33,7 @@ import { TaskList } from '@/components/TaskList'
 import { useAppInfo, useMe } from '@/auth'
 import { Badge, Card, EmptyState, ErrorState, Loading } from '@/components/ui'
 import {
+  dayCount,
   daysUntil,
   DOC_LABEL,
   expiryLabel,
@@ -162,7 +163,7 @@ function FacilityCard({ f, currency }: { f: Facility; currency: string }) {
       </div>
       {f.days_above_alert_threshold > 0 && (
         <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">
-          Above {threshold}% for {f.days_above_alert_threshold} days in a row.
+          Above {threshold}% for {dayCount(f.days_above_alert_threshold)} in a row.
         </p>
       )}
       <div className="mt-4 h-40" role="img" aria-label={`Weekly utilisation for the last ${data.length} weeks, currently ${formatPct(pct)}`}>

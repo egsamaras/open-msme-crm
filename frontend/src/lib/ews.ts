@@ -1,5 +1,5 @@
 import type { Signal } from '@/api/risk'
-import { DOC_LABEL, PRODUCT_LABEL, dayCount, formatDate, formatMoney } from '@/lib/format'
+import { DOC_LABEL, PRODUCT_LABEL, countOf, dayCount, formatDate, formatMoney } from '@/lib/format'
 
 export const TRIGGER_LABEL: Record<string, string> = {
   CASHFLOW_DROP: 'Cash-flow drop',
@@ -29,9 +29,9 @@ export function describeSignal(trigger: Signal['trigger'], m: Metrics): string {
       return `Average balance ${formatMoney(s(m, 'from_balance'), cur, true)} → ${formatMoney(s(m, 'to_balance'), cur, true)} (${s(m, 'change_pct')}%) from ${formatDate(s(m, 'from_period'))} to ${formatDate(s(m, 'to_period'))}; rule fires below ${s(m, 'threshold_pct')}%`
     }
     case 'UTILIZATION_SPIKE':
-      return `${PRODUCT_LABEL[s(m, 'facility_product')] ?? s(m, 'facility_product')} above ${s(m, 'threshold_pct')}% for ${s(m, 'days_above')} days (latest ${s(m, 'latest_utilization_pct')}%); rule needs ${s(m, 'threshold_days')}+ days`
+      return `${PRODUCT_LABEL[s(m, 'facility_product')] ?? s(m, 'facility_product')} above ${s(m, 'threshold_pct')}% for ${dayCount(Number(s(m, 'days_above')))} (latest ${s(m, 'latest_utilization_pct')}%); rule needs ${s(m, 'threshold_days')}+ days`
     case 'BOUNCED_CHEQUES':
-      return `${s(m, 'count')} bounced cheque(s) in the month to ${formatDate(s(m, 'period'))}`
+      return `${countOf(Number(s(m, 'count')), 'bounced cheque')} in the month to ${formatDate(s(m, 'period'))}`
     case 'DOC_EXPIRY': {
       const doc = DOC_LABEL[s(m, 'document_type')] ?? s(m, 'document_type')
       const expiry = formatDate(s(m, 'expiry_date'))

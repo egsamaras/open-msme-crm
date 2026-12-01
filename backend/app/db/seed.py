@@ -348,8 +348,15 @@ def build(today: date, password_hash: str) -> list[Base]:
                 )
             )
 
-        for i in range(2):
+        # Two different people. Draw from rng as before so the rest of the seed stays the same,
+        # and if the second draw repeats the first, take the next name in the list.
+        contact_names: list[str] = []
+        for _ in range(2):
             name = rng.choice(OWNER_NAMES)
+            if name in contact_names:
+                name = OWNER_NAMES[(OWNER_NAMES.index(name) + 1) % len(OWNER_NAMES)]
+            contact_names.append(name)
+        for i, name in enumerate(contact_names):
             rows.append(
                 Contact(
                     id=sid("contact", c.key, i),

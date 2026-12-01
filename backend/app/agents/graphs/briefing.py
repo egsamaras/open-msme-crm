@@ -43,6 +43,7 @@ from app.models.enums import (
 from app.services import financial_math as fm
 from app.services.ews_rules import WORKING_CAPITAL_PRODUCTS, documents_in_force
 from app.services.pipeline import REQUIRED_DOCUMENTS
+from app.services.wording import count
 
 AGENT = "briefing"
 TASK = f"{AGENT}.synthesize"
@@ -471,9 +472,12 @@ def _mock(ctx: dict[str, Any]) -> Briefing:
         label = _DOC_TEXT[DocumentType(g["doc_type"])]
         if g["kind"] == "expiring":
             days = g["days_left"]
-            gaps.append(
-                f"The {label} expires in {days} days." if days >= 0 else f"The {label} has expired."
-            )
+            if days < 0:
+                gaps.append(f"The {label} has expired.")
+            elif days == 0:
+                gaps.append(f"The {label} expires today.")
+            else:
+                gaps.append(f"The {label} expires in {count(days, 'day')}.")
         else:
             verb = "are" if label.endswith("statements") else "is"
             gaps.append(f"The {label} {verb} {_GAP_TEXT.get(g['kind'], g['kind'])}.")
@@ -488,8 +492,8 @@ def _mock(ctx: dict[str, Any]) -> Briefing:
         m["health"]
     ]
     return Briefing(
-        headline=f"{name} is {health}: {len(ctx['open_signals'])} open alert(s), "
-        f"{len(gaps)} document gap(s).",
+        headline=f"{name} is {health}: {count(len(ctx['open_signals']), 'open alert')}, "
+        f"{count(len(gaps), 'document gap')}.",
         talking_points=points[:5],
         gaps=gaps,
         product_ideas=[

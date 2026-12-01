@@ -12,6 +12,7 @@ from app.agents.graphs.ews import drive_scan, start_scan
 from app.core.config import get_settings
 from app.db.session import dispose_engine, get_sessionmaker
 from app.models import AgentRun
+from app.services.wording import count
 
 
 async def main() -> None:
@@ -26,10 +27,9 @@ async def main() -> None:
             assert done is not None
             result = done.result or {}
         print(
-            f"Scan {done.status.value}: {result.get('signals_found', 0)} signal(s) found, "
+            f"Scan {done.status.value}: {count(result.get('signals_found', 0), 'signal')} found, "
             f"{result.get('new_signals', 0)} new, {result.get('raised_to_high', 0)} raised to "
-            f"high, {len(result.get('reviews', []))} review(s) "
-            "waiting for approval."
+            f"high, {count(len(result.get('reviews', [])), 'review')} waiting for approval."
         )
     finally:
         await close_checkpointer()

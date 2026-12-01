@@ -258,6 +258,24 @@ def test_the_mock_root_cause_words_an_expiry_plainly(
     assert ews_graph._sig_line({"trigger": "DOC_EXPIRY", "metrics": metrics}, "BHD") == line
 
 
+@pytest.mark.parametrize(
+    ("trigger", "metrics", "line"),
+    [
+        ("BOUNCED_CHEQUES", {"count": 1, "period": "2026-10-31"}, "1 cheque bounced in the month"),
+        ("BOUNCED_CHEQUES", {"count": 3, "period": "2026-10-31"}, "3 cheques bounced in the month"),
+        (
+            "UTILIZATION_SPIKE",
+            {"threshold_pct": "90", "days_above": 35, "latest_utilization_pct": "93.15"},
+            "above 90% drawn for 35 days (latest 93.15%)",
+        ),
+    ],
+)
+def test_the_mock_root_cause_counts_in_words(
+    trigger: str, metrics: dict[str, Any], line: str
+) -> None:
+    assert line in ews_graph._sig_line({"trigger": trigger, "metrics": metrics}, "BHD")
+
+
 # ---------- the scan, end to end ----------
 
 

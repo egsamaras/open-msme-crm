@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from app.agents.llm import LLMProvider, T
 from app.models.base import utcnow
 from app.services.audit import canonical_json
+from app.services.wording import count
 
 
 class CitationError(ValueError):
@@ -83,7 +84,7 @@ class AgentContext:
             rejected_citations=sorted(str(u) for u in unknown),
         )
         if unknown:
-            raise CitationError(f"Output cited {len(unknown)} record(s) it was not given")
+            raise CitationError(f"Output cited {count(len(unknown), 'record')} it was not given")
         return output  # type: ignore[return-value]
 
 
