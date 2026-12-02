@@ -7,6 +7,9 @@ CLAUDE.local.md
 
 # Python
 .venv
+backend/evals-out/
+# Recorded model answers (cassettes): kept locally, never committed by accident
+cassettes/
 __pycache__/
 *.py[cod]
 .pytest_cache/

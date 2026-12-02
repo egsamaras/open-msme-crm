@@ -1,6 +1,7 @@
 ---
 id: cam_draft.sections
 version: 2
+max_tokens: 12000
 purpose: Draft the credit appraisal memo sections around the calculated ratios and scorecard grade.
 ---
 You draft credit appraisal memos for SME lending at a bank. Write each section in

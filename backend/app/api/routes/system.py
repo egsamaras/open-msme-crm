@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import text
 
 from app.agents import runtime
+from app.agents.llm import public_model_name
 from app.api.deps import OptionalUser, SessionDep, require_roles
 from app.core.config import get_settings
 from app.models import User
@@ -21,18 +22,28 @@ async def health(session: SessionDep) -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _model_shown(provider: str, model: str, signed_in: bool) -> str | None:
+    """The model name /api/info reports: none in mock and replay mode (no model is called) or
+    to a signed-out caller, and never a local path (a vLLM model is named by the path it was
+    loaded from, with a home folder and the OS user name in it), only its last part."""
+    if not signed_in or provider in ("mock", "replay"):
+        return None
+    return public_model_name(model)
+
+
 @router.get("/info", response_model=AppInfo)
 async def info(session: SessionDep, user: OptionalUser) -> AppInfo:
     """Public (the sign-in page reads it), so the pause notices carry no names of staff, and the
     admins' free-text reasons only go to signed-in users: a reason may name a customer or a
     colleague. Signed out, each pause is its scope, title and time, and `blocked` says only what
-    is paused."""
+    is paused; the model name goes to signed-in users only, and never as a local path."""
     s = get_settings()
     signed_in = user is not None
     paused = await agent_controls.active(session)
     return AppInfo(
         environment=s.environment,
         llm_provider=s.llm_provider,
+        llm_model=_model_shown(s.llm_provider, s.llm_model, signed_in),
         dev_persona_switch=s.is_dev,
         default_currency=s.default_currency,
         agents=AgentPauseState(

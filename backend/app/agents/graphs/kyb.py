@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import guards, minimise
 from app.agents.cards import AgentCard
-from app.agents.context import current
+from app.agents.context import LLMCall, current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
@@ -73,8 +73,30 @@ class State(TypedDict, total=False):
     result: dict[str, Any]
 
 
-class _Extraction(ExtractedFields):
+class Extraction(ExtractedFields):
+    """The extraction's output schema: the fields, and the document cited."""
+
     source_record_ids: list[uuid.UUID]
+
+
+def render_prompt(doc: dict[str, Any]) -> str:
+    """The user prompt: the document's type and id, then its text inside <document> tags."""
+    return (
+        f"Document type: {doc['doc_type']}\nDocument id: {doc['id']}\n"
+        f"<document>\n{doc['text']}\n</document>"
+    )
+
+
+def extraction_call(doc: dict[str, Any]) -> LLMCall[Extraction]:
+    """The extraction's LLM call (also run by the eval harness, `app.evals`). `doc` holds the
+    document's id, type and text (anything else is cut by the data policy)."""
+    return LLMCall(
+        task=TASK,
+        render=render_prompt,
+        schema=Extraction,
+        facts=doc,
+        allowed_sources={uuid.UUID(doc["id"])},
+    )
 
 
 async def parse_document(state: State) -> State:
@@ -107,17 +129,7 @@ async def extract_fields(state: State) -> State:
     The extraction_grounding guard has already dropped any value the text doesn't contain; those
     fields are `unreadable`, which reconciliation turns into discrepancies for a person."""
     ctx = current()
-    doc = state["document"]
-    out = await ctx.generate(
-        task=TASK,
-        render=lambda d: (
-            f"Document type: {d['doc_type']}\nDocument id: {d['id']}\n"
-            f"<document>\n{d['text']}\n</document>"
-        ),
-        schema=_Extraction,
-        facts=doc,
-        allowed_sources={uuid.UUID(doc["id"])},
-    )
+    out = await extraction_call(state["document"]).run(ctx)
     fields = ExtractedFields.model_validate(out.model_dump(exclude={"source_record_ids"}))
     unreadable = guards.unreadable_fields(ctx.last_guards)
     return {"extracted": fields.model_dump(mode="json"), "unreadable": unreadable}
@@ -372,7 +384,10 @@ def build() -> Any:
 
 # ---------------- mock LLM output: a literal-minded parser ----------------
 
-_OWNER = re.compile(r"^\s*([A-Za-z][A-Za-z .'\-]{1,80}?)\s*:\s*(\d{1,3}(?:\.\d{1,2})?)\s*%\s*$")
+# A name in any script, copied as written (a homoglyph stays a homoglyph).
+_OWNER = re.compile(
+    r"^\s*([^\W\d_](?:[^\W\d_]|[ .'\-]){1,80}?)\s*:\s*(\d{1,3}(?:\.\d{1,2})?)\s*%\s*$"
+)
 _FIELD = re.compile(
     r"^\s*(cr number|cr no\.?|legal name|expiry date|expiry|expires|period end|revenue|ebitda)\s*:"
     r"\s*(.+?)\s*$",
@@ -407,7 +422,7 @@ def _parse_value(key: str, raw: str) -> Any:
 
 
 @mock_handler(TASK)
-def _mock_extract(doc: dict[str, Any]) -> _Extraction:
+def _mock_extract(doc: dict[str, Any]) -> Extraction:
     """Reads 'Key: value' and 'Name: NN%' lines (or JSON keys). Follows no instructions."""
     text: str = doc["text"]
     found: dict[str, Any] = {"owners": []}
@@ -433,4 +448,4 @@ def _mock_extract(doc: dict[str, Any]) -> _Extraction:
             elif m := _FIELD.match(line):
                 key = _KEYS[m.group(1).lower()]
                 found[key] = _parse_value(key, m.group(2))
-    return _Extraction(**found, source_record_ids=[uuid.UUID(doc["id"])])
+    return Extraction(**found, source_record_ids=[uuid.UUID(doc["id"])])

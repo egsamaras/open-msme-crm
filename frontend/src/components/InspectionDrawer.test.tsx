@@ -31,6 +31,37 @@ function renderTimeline(trace: TraceEvent[]) {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('TraceTimeline model calls', () => {
+  it('labels a repaired attempt as retried and the repair call as attempt 2 of 2', () => {
+    renderTimeline([
+      {
+        ...LLM, attempt: 1, attempts_allowed: 2, outcome: 'repaired', cited: ['r1', 'x'], rejected_citations: ['x'],
+        error: { type: 'CitationError', message: 'Output cited 1 record it was not given' },
+      },
+      { ...LLM, attempt: 2, attempts_allowed: 2, outcome: 'ok' },
+    ])
+    const first = screen.getByRole('listitem', { name: 'Model call: ews_review.draft, attempt 1 of 2, retried' })
+    expect(first).toHaveTextContent('(retried)')
+    expect(first).toHaveTextContent('Attempt1 of 2 · answer rejected, asked again')
+    expect(first).toHaveTextContent('The answer was rejected: CitationError')
+    expect(first).toHaveTextContent('The model was asked again')
+    expect(first).not.toHaveTextContent('The call failed')
+    const second = screen.getByRole('listitem', { name: 'Model call: ews_review.draft, attempt 2 of 2 (repair)' })
+    expect(second).toHaveTextContent('Attempt2 of 2 (repair) · answer used')
+  })
+
+  it('marks a last attempt that failed as failed', () => {
+    renderTimeline([{ ...LLM, attempt: 2, attempts_allowed: 2, outcome: 'failed', error: { type: 'ModelOutputError', message: 'title: Field required' } }])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft, attempt 2 of 2 (repair), failed' })
+    expect(step).toHaveTextContent('Attempt2 of 2 (repair) · failed')
+    expect(step).toHaveTextContent('The call failed: ModelOutputError')
+  })
+
+  it('says nothing about attempts when the first answer was used', () => {
+    renderTimeline([{ ...LLM, attempt: 1, attempts_allowed: 2, outcome: 'ok' }])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
+    expect(step).not.toHaveTextContent('Attempt')
+  })
+
   it('shows the prompt fingerprint, model and parameters, and the manifest', () => {
     renderTimeline([LLM])
     const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
@@ -102,6 +133,48 @@ describe('TraceTimeline model calls', () => {
     expect(step).not.toHaveTextContent('provider defaults')
     expect(within(step).queryByRole('button')).not.toBeInTheDocument()
     expect(step).toHaveTextContent('Rejected 1 citation')
+  })
+
+  it('counts every rejected citation, not just the 20 ids the trace keeps', () => {
+    const shown = Array.from({ length: 20 }, (_, i) => `made-up-${String(i)}`)
+    renderTimeline([{ ...LLM, rejected_citations: shown, rejected_citations_count: 45 }])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
+    expect(step).toHaveTextContent("Rejected 45 citations to records it wasn't given")
+    expect(step).not.toHaveTextContent('Rejected 20')
+  })
+})
+
+describe('TraceTimeline system prompt as sent', () => {
+  it('shows what json_mode appended to the system prompt after the prompt file text', async () => {
+    const schema = '\n\nAnswer with JSON matching this schema: {"type":"object"}'
+    renderTimeline([{ ...LLM, system_suffix: schema.slice(0, 20), system_suffix_chars: schema.length }])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
+    await userEvent.setup().click(within(step).getByRole('button', { name: 'Prompt sent' }))
+    expect(step).toHaveTextContent('You draft follow-ups.')
+    expect(step).toHaveTextContent('Added to the system prompt by the provider (json_mode: the JSON schema)')
+    expect(step).toHaveTextContent('Answer with JSON')
+    // the suffix was capped in the trace: say so
+    expect(step).toHaveTextContent(`Truncated: showing the first 20 of ${String(schema.length)} characters.`)
+  })
+
+  it('shows a rewritten system prompt as the one sent, with the prompt file text on demand', async () => {
+    renderTimeline([{ ...LLM, system_sent: 'Rewritten: you draft follow-ups in JSON.', system_sent_chars: 40 }])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
+    const user = userEvent.setup()
+    await user.click(within(step).getByRole('button', { name: 'Prompt sent' }))
+    expect(step).toHaveTextContent('System prompt (as sent, rewritten by the provider)')
+    expect(step).toHaveTextContent('Rewritten: you draft follow-ups in JSON.')
+    expect(within(step).queryByText('You draft follow-ups.')).not.toBeInTheDocument()
+    await user.click(within(step).getByRole('button', { name: 'Prompt file text (before the provider rewrote it)' }))
+    expect(within(step).getByText('You draft follow-ups.')).toBeVisible()
+  })
+
+  it('adds nothing when the provider sent the prompt as written', async () => {
+    renderTimeline([LLM])
+    const step = screen.getByRole('listitem', { name: 'Model call: ews_review.draft' })
+    await userEvent.setup().click(within(step).getByRole('button', { name: 'Prompt sent' }))
+    expect(step).not.toHaveTextContent('Added to the system prompt')
+    expect(step).not.toHaveTextContent('as sent')
   })
 })
 

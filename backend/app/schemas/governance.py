@@ -51,7 +51,10 @@ class FailureKinds(BaseModel):
 
 
 class LlmUsage(BaseModel):
-    """From the runs' `llm` trace events (failed calls included)."""
+    """From the runs' `llm` trace events (failed calls included). Each attempt is one call: a
+    repair call (`LLM_REPAIR_ATTEMPTS`) counts as a call of its own, and its tokens count too.
+    A replayed call (provider `replay`, `LLM_PROVIDER=replay`) called no model and adds no
+    call, tokens, time or cost."""
 
     calls: int
     input_tokens: int

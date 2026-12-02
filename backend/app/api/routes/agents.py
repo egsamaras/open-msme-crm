@@ -424,10 +424,11 @@ async def get_run(run_id: uuid.UUID, session: SessionDep, user: CurrentUser) -> 
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such agent run")
     run, company_name, trigger = row
     # Only citations the check accepted: a rejected id may name a record of another account.
+    # A repaired attempt's answer was thrown away, so its citations are not records it used.
     cited = {
         uuid.UUID(c)
         for e in run.trace
-        if e.get("type") == "llm"
+        if e.get("type") == "llm" and e.get("outcome") != "repaired"
         for c in set(e.get("cited", [])) - set(e.get("rejected_citations", []))
     }
     approval_ids = list(

@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from app.agents import minimise, prompts
 from app.agents.cards import AgentCard
-from app.agents.context import current
+from app.agents.context import LLMCall, current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
@@ -99,21 +99,30 @@ async def fetch_context(state: State) -> State:
     return {"context": facts}
 
 
-async def draft_followup(state: State) -> State:
-    ctx = current()
-    facts = state["context"]
+def render_prompt(facts: dict[str, Any]) -> str:
+    """The user prompt, from the minimised facts."""
+    return f"Account facts (JSON): {prompts.to_json(facts)}"
+
+
+def draft_call(facts: dict[str, Any]) -> LLMCall[FollowUpDraft]:
+    """The draft's LLM call (also run by the eval harness, `app.evals`)."""
     allowed = {uuid.UUID(facts["company"]["id"])} | {
         uuid.UUID(f["id"]) for f in facts["facilities"]
     }
     if "latest_snapshot" in facts:
         allowed.add(uuid.UUID(facts["latest_snapshot"]["id"]))
-    draft = await ctx.generate(
+    return LLMCall(
         task=TASK,
-        render=lambda f: f"Account facts (JSON): {prompts.to_json(f)}",
+        render=render_prompt,
         schema=FollowUpDraft,
         facts=facts,
         allowed_sources=allowed,
     )
+
+
+async def draft_followup(state: State) -> State:
+    ctx = current()
+    draft = await draft_call(state["context"]).run(ctx)
     return {"draft": draft.model_dump(mode="json")}
 
 

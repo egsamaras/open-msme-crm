@@ -31,13 +31,13 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | **Every claim is cited** | Agent outputs carry the ids of the database records they used; unknown ids are rejected. |
 | **Tamper-evident audit** | Append-only table (a Postgres trigger blocks UPDATE, DELETE and TRUNCATE), with a SHA-256 hash chain you can verify. |
 | **Untrusted documents stay untrusted** | Text pulled from uploaded files is treated as data; the extraction step has no tools that write. |
-| **Every prompt is versioned and every call traced** | System prompts are files in `backend/app/agents/prompts/` with an id, a version and a SHA-256 fingerprint. Each model call's trace keeps that fingerprint, the output schema's hash, the model and parameters, the prompts sent and the raw answer (capped at 8,000 characters each), token use and any error, failed calls included; every approval card says which model and prompt version drafted it. **Inspect what the agent did** shows it all. |
+| **Every prompt is versioned and every call traced** | System prompts are files in `backend/app/agents/prompts/` with an id, a version and a SHA-256 fingerprint (of the system text, plus the header's `max_tokens` when one is set). Each model call's trace keeps that fingerprint, the output schema's hash, the model and parameters, the prompts sent and the raw answer (capped at 8,000 characters each), token use and any error, failed calls included; every approval card says which model and prompt version drafted it. **Inspect what the agent did** shows it all. |
 | **Output guards** | Deterministic checks on every model answer, after the citation check. Blocking (the run fails, no person sees the draft): internal risk wording in a client email (`client_language`) and a name token that can't be restored (`pseudonymisation`). Warning: a figure in a memo, review or briefing that isn't one the model was given (`number_grounding`), and a KYB value not found in the document (`extraction_grounding`, which also drops the value, so the document goes to compliance). An approval with warnings shows them, and the reviewer must tick **I have reviewed these warnings** to approve (409 otherwise); the acknowledgement goes into the audit event. |
 | **Only the data a task needs leaves** | Each LLM task has an allowlist of fields (`backend/app/agents/minimise.py`); anything else is cut before the prompt is built. In the pseudonymised tasks, people's names (contacts, owners, the RM), first names, surnames and their parts on their own included, go to the model as tokens such as `[PERSON_1]` and come back as exactly the words they replaced, and email addresses and international phone numbers in free text are removed (a local-format phone number is not recognised). The trace's manifest records the field paths sent (not their values), how many were withheld and how many people were masked, shown as **Sent to the model** in the inspection drawer. KYB extraction (the document is the data to extract) and the development-only demo follow-up (its facts hold no person names) are the tasks not pseudonymised, and their policies say why; KYB extraction sends the document text as written, contact details included. |
-| **Every agent has a model card** | The [agent register](docs/AGENT_REGISTER.md) lists each agent's prompts (version and SHA-256), the data it may send to a model, pseudonymisation, guards, the actions it may propose and who approves them. It is generated from the code, served at `GET /api/agents/register` and shown on the Agent register page; CI fails if it is out of date, and an agent can't call a task or propose an action its card leaves out. |
+| **Every agent has a model card** | The [agent register](docs/AGENT_REGISTER.md) lists each agent's prompts (version and SHA-256, which also covers a prompt's own `max_tokens`), the data it may send to a model, pseudonymisation, guards, the actions it may propose and who approves them. It is generated from the code, served at `GET /api/agents/register` and shown on the Agent register page; CI fails if it is out of date, and an agent can't call a task or propose an action its card leaves out. |
 | **A kill switch for agents** | An admin can pause every agent, or one, with a reason, from the Agent register page (`POST /api/agents/controls/pause` and `/resume`). A paused agent starts nothing (503 on every start button and API route, and the cron scan exits), its pending approvals can be rejected but not approved, every page shows a banner, and each pause and resume is a hash-chained audit event. |
 | **Overrides are measured** | The Governance page (compliance and admin; `GET /api/governance/metrics`) shows, per agent and action, how often people approved a draft as is, edited it or rejected it, how long decisions took, the fields reviewers change most, why runs failed (citation, guard, pseudonymisation) and token use. Every edited approval shows what the reviewer changed, field by field. Deterministic counts; no model involved. |
-| **Runs without an API key** | Mock mode runs the real graphs, checkpointer and approvals with deterministic LLM output. Swap in Anthropic, or any OpenAI-compatible endpoint (vLLM, Ollama) to keep data in-house. |
+| **Runs without an API key** | Mock mode runs the real graphs, checkpointer and approvals with deterministic LLM output. Swap in Anthropic, or any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio) to keep data in-house: [Running with a real model](docs/real-models.md) covers the setup and an eval harness, with a prompt-injection corpus, to score a model before you rely on it. A real provider is checked when the app starts: without `ANTHROPIC_API_KEY` (for `anthropic`) or `LLM_BASE_URL` and `LLM_MODEL` (for `openai_compatible`) it refuses to start and names the variable, and the header badge shows the provider and model (the model only to signed-in users, and a model named by a local path by its last part only). |
 
 ## The four agents
 
@@ -203,6 +203,45 @@ In mock mode the agents answer instantly. To watch a run's trace stream in durin
 `MOCK_LLM_LATENCY_MS=700` (as `.env.example` and the demo profile do) to pause before each mock
 answer; tests, e2e and screenshots always use 0.
 
+With a real model (`LLM_PROVIDER=anthropic` or `openai_compatible`), a few settings shape each
+call. An answer that does not match the output schema, or cites a record it was not given, is
+asked for once more with a note saying what was wrong (`LLM_REPAIR_ATTEMPTS`, default 1, at most
+3, 0 turns it off); a second bad answer still fails the run, and the trace shows every attempt.
+`LLM_TIMEOUT_SECONDS` (default 600, since answers are not streamed and it covers the whole answer) and `LLM_MAX_RETRIES` (default 2) go to the client, and
+`LLM_MAX_TOKENS` (default 8192) caps each answer, except where a prompt file sets its own
+`max_tokens` (the credit memo's asks for 12,000, and `LLM_MAX_TOKENS` then does not apply to it).
+An answer cut off at its limit fails the run at once instead of being repaired, naming the limit
+to raise; so does one cut off by the model's context window (send fewer records or use a
+larger-context model) and one the model refused or the provider filtered. An OpenAI-compatible server gets the limit as `max_completion_tokens`; set
+`LLM_MAX_TOKENS_FIELD=max_tokens` for a server that reads only the older field.
+`LLM_STRUCTURED_METHOD` picks how structured output is requested: leave it empty for
+`json_schema` (Claude's structured outputs with `anthropic`; fine for recent vLLM and LM Studio),
+use `function_calling` for a server that supports tools but not JSON schema (many Ollama models),
+and `json_mode` (OpenAI-compatible servers only) as a last resort, since the server is asked only
+for JSON and the schema goes in the system prompt, where nothing enforces it. Anthropic runs at
+the model's default temperature, an OpenAI-compatible server at 0.
+
+To keep a real model's answers and play them back later without a key (for a demo or an
+evaluation), set `LLM_RECORD_CASSETTES` to a folder while running with `anthropic` or
+`openai_compatible` (not allowed with `ENVIRONMENT=production`): each answer is saved there as a
+small JSON "cassette", including answers that failed the schema, so a repair plays back too. Then run with `LLM_PROVIDER=replay` and
+`LLM_CASSETTE_DIR` pointing at that folder; no model is called. A cassette only matches the exact
+same prompt, schema, facts and token limit, so changing a prompt (or a prompt that includes today's date)
+needs a new recording, and a missing one fails the run with an error saying how to record it.
+The eval harness (`python -m app.evals`) records the same way: with a real provider it records
+where `LLM_RECORD_CASSETTES` says, or where `--record <dir>` says, which wins.
+Cassettes keep the model's answers, so only record with synthetic data. The repository ships no
+recordings, and git ignores any `cassettes/` folder.
+
+Before relying on a real model, run the eval harness (`uv run python -m app.evals --provider
+anthropic --yes` from `backend/`): fixed synthetic cases for every LLM task, including KYB
+documents written to mislead the model, run through the agents' own checks with no database, and
+scored into `backend/evals-out/scorecard.md`. Without `--yes` it only says how many calls it would
+make. [docs/real-models.md](docs/real-models.md) has the setup per provider and how to read the
+scorecard. With `--provider mock` every case passes by construction, which shows the pieces fit
+together and says nothing about a real model. Without `--provider` the harness uses the
+configured `LLM_PROVIDER`.
+
 Re-seeding with `uv run python -m app.db.seed` (from `backend/`) keeps the records you created but
 rewrites the seeded ones, which can undo your edits to them. On an older database with a single RM,
 it adds Yusuf Darwish (`rm2@demo.local`) and moves seven of Layla's accounts to him. He can then
@@ -222,6 +261,7 @@ bounced cheques, and a UBO declaration that disagrees with the record.
 ```bash
 # backend
 uv run ruff check . && uv run ruff format --check . && uv run mypy app && uv run pytest
+uv run python -m app.evals --provider mock  # eval smoke check, not model evidence
 # frontend
 npm run typecheck && npm run lint && npm run test
 npm run generate:api        # regenerate TypeScript types after changing an API schema

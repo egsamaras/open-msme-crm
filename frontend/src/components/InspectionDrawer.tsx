@@ -73,6 +73,31 @@ function TracedText({ label, text, chars }: { label: string; text: unknown; char
   )
 }
 
+/** The system prompt as the model received it. The trace keeps the prompt file's text (`system`,
+ * which matches the prompt hash); a provider that appends to it (json_mode adds the JSON schema)
+ * traces the addition as `system_suffix`, and one that rewrote it traces the whole sent text as
+ * `system_sent`. Without these the drawer would show a prompt that is not the one sent. */
+function SystemPrompt({ e }: { e: TraceEvent }) {
+  if (typeof e.system_sent === 'string') {
+    return (
+      <>
+        <TracedText label="System prompt (as sent, rewritten by the provider)" text={e.system_sent} chars={e.system_sent_chars} />
+        <Disclosure label="Prompt file text (before the provider rewrote it)">
+          <TracedText label="System prompt (prompt file)" text={e.system} chars={e.system_chars} />
+        </Disclosure>
+      </>
+    )
+  }
+  return (
+    <>
+      <TracedText label="System prompt" text={e.system} chars={e.system_chars} />
+      {typeof e.system_suffix === 'string' && (
+        <TracedText label="Added to the system prompt by the provider (json_mode: the JSON schema)" text={e.system_suffix} chars={e.system_suffix_chars} />
+      )}
+    </>
+  )
+}
+
 type Manifest = { fields_sent?: string[]; fields_withheld?: number; pseudonymised?: boolean; people?: number }
 
 /** The model parameters: "not recorded" for a trace from before they were captured (no `params`
@@ -84,7 +109,24 @@ function params(e: TraceEvent): string {
   return entries.length === 0 ? 'provider defaults' : entries.map(([k, v]) => `${k} ${String(v)}`).join(', ')
 }
 
-/** A model call: which prompt and model, what was sent, what came back, and any error. */
+const OUTCOME: Record<string, string> = {
+  ok: 'answer used',
+  repaired: 'answer rejected, asked again',
+  failed: 'failed',
+}
+
+/** "Attempt 2 of 2 (repair)" for a repair call, "Attempt 1 of 2" for a first answer that was
+ * rejected and asked again; null for a first answer that settled it (nothing to say). */
+function attemptLabel(e: TraceEvent): string | null {
+  const attempt = num(e.attempt)
+  if (attempt === null || (attempt === 1 && e.outcome !== 'repaired')) return null
+  const allowed = num(e.attempts_allowed)
+  return `Attempt ${String(attempt)}${allowed !== null ? ` of ${String(allowed)}` : ''}${attempt > 1 ? ' (repair)' : ''}`
+}
+
+/** A model call: which prompt and model, what was sent, what came back, and any error. A call
+ * whose answer was rejected and asked again (`outcome: repaired`) is marked as retried, not
+ * failed: the run went on to the next attempt. */
 function LlmStep({ e }: { e: TraceEvent }) {
   const task = str(e.task)
   const provider = str(e.provider) ?? 'unknown provider'
@@ -93,7 +135,14 @@ function LlmStep({ e }: { e: TraceEvent }) {
   const manifest = e.manifest as Manifest | undefined
   const cited = Array.isArray(e.cited) ? (e.cited as string[]) : []
   const captured = 'system' in e || 'prompt' in e
-  const rejected = Array.isArray(e.rejected_citations) ? (e.rejected_citations as string[]) : []
+  // the backend caps the rejected ids at 20 and puts the full number in rejected_citations_count
+  // (older traces have only the list)
+  const rejectedList = Array.isArray(e.rejected_citations) ? (e.rejected_citations as string[]) : []
+  const rejected = num(e.rejected_citations_count) ?? rejectedList.length
+  const retried = e.outcome === 'repaired'
+  const attempt = attemptLabel(e)
+  const outcome = str(e.outcome)
+  const state = error ? (retried ? 'retried' : 'failed') : null
   const usage = [
     num(e.input_tokens) !== null && `${String(e.input_tokens)} in / ${String(e.output_tokens ?? 0)} out tokens`,
     num(e.ms) !== null && `${String(e.ms)} ms`,
@@ -102,11 +151,26 @@ function LlmStep({ e }: { e: TraceEvent }) {
   return (
     <Step
       at={e.at}
-      label={`Model call${task ? `: ${task}` : ''}${error ? ', failed' : ''}`}
-      icon={error ? <AlertTriangle className="size-3.5 text-rose-600" /> : <Bot className="size-3.5 text-violet-600" />}
-      title={<>Model call{task && <>: <code className="text-xs">{task}</code></>}{error && <span className="text-rose-700"> (failed)</span>}</>}
+      label={`Model call${task ? `: ${task}` : ''}${attempt ? `, ${attempt.toLowerCase()}` : ''}${state ? `, ${state}` : ''}`}
+      icon={
+        !error ? <Bot className="size-3.5 text-violet-600" />
+        : retried ? <AlertTriangle className="size-3.5 text-amber-600" />
+        : <AlertTriangle className="size-3.5 text-rose-600" />
+      }
+      title={
+        <>
+          Model call{task && <>: <code className="text-xs">{task}</code></>}
+          {state && <span className={retried ? 'text-amber-800' : 'text-rose-700'}> ({state})</span>}
+        </>
+      }
     >
       <dl className="mt-0.5 grid grid-cols-[auto_1fr] gap-x-2 text-xs text-slate-600">
+        {attempt && (
+          <>
+            <dt className="text-slate-400">Attempt</dt>
+            <dd>{attempt.replace(/^Attempt /, '')}{outcome && OUTCOME[outcome] ? ` · ${OUTCOME[outcome]}` : ''}</dd>
+          </>
+        )}
         {str(e.prompt_id) && (
           <>
             <dt className="text-slate-400">Prompt</dt>
@@ -123,13 +187,14 @@ function LlmStep({ e }: { e: TraceEvent }) {
         )}
       </dl>
       {error && (
-        <div className="mt-1 rounded-md bg-rose-50 px-2 py-1 text-xs text-rose-900">
-          <p className="font-medium">The call failed: {error.type ?? 'Error'}</p>
-          {error.message && <p className="whitespace-pre-wrap">{error.message}</p>}
+        <div className={`mt-1 rounded-md px-2 py-1 text-xs ${retried ? 'bg-amber-50 text-amber-900' : 'bg-rose-50 text-rose-900'}`}>
+          <p className="font-medium">{retried ? 'The answer was rejected' : 'The call failed'}: {error.type ?? 'Error'}</p>
+          {error.message && <p className="whitespace-pre-wrap break-words">{error.message}</p>}
+          {retried && <p className="mt-0.5">The model was asked again, with a note saying what was wrong.</p>}
         </div>
       )}
-      {rejected.length > 0 && (
-        <p className="mt-1 text-xs text-rose-700">Rejected {countOf(rejected.length, 'citation')} to records it wasn't given.</p>
+      {rejected > 0 && (
+        <p className="mt-1 text-xs text-rose-700">Rejected {countOf(rejected, 'citation')} to records it wasn't given.</p>
       )}
       {manifest && (
         <section aria-label="Sent to the model" className="mt-1 text-xs text-slate-600">
@@ -156,7 +221,7 @@ function LlmStep({ e }: { e: TraceEvent }) {
             {manifest?.pseudonymised && (
               <p className="text-slate-500">Person names were replaced by tokens such as [PERSON_1] before sending: this is exactly what the model saw.</p>
             )}
-            <TracedText label="System prompt" text={e.system} chars={e.system_chars} />
+            <SystemPrompt e={e} />
             <TracedText label="User prompt" text={e.prompt} chars={e.prompt_chars} />
           </Disclosure>
           <Disclosure label="Raw response">

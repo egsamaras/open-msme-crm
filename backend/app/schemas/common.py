@@ -57,6 +57,9 @@ class AgentPauseState(BaseModel):
 class AppInfo(BaseModel):
     environment: str
     llm_provider: str
+    # The configured model's name for a real provider, to signed-in users only, a local path cut
+    # to its last part; null in mock and replay mode and when signed out.
+    llm_model: str | None
     dev_persona_switch: bool
     default_currency: str
     agents: AgentPauseState
