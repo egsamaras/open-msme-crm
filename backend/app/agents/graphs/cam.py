@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from app.agents import minimise, prompts
 from app.agents.cards import AgentCard
-from app.agents.context import current
+from app.agents.context import LLMCall, current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
@@ -227,10 +227,9 @@ def _s_id(v: uuid.UUID | None) -> str | None:
     return None if v is None else str(v)
 
 
-async def calculate_ratios(state: State) -> State:
-    """Deterministic: every number in the memo comes from here (SPEC 4.1, rule 3)."""
-    ctx = current()
-    facts = state["facts"]
+def compute_ratios(facts: dict[str, Any]) -> dict[str, Any]:
+    """Pure: the ratios, assumptions and indicative grade for the deal in `facts`. Every number
+    in the memo comes from here (SPEC 4.1, rule 3)."""
     deal = facts["deal"]
     product = Product(deal["product"])
     amount = Decimal(deal["requested_amount"])
@@ -288,22 +287,33 @@ async def calculate_ratios(state: State) -> State:
         "ebitda_basis": f"average of the last {len(snaps)} monthly snapshots",
         "grade_method": "scorecard on pro-forma DSCR, pro-forma debt/EBITDA and current ratio",
     }
-    out = {"ratios": ratios, "assumptions": assumptions, "risk_grade": grade}
+    return {"ratios": ratios, "assumptions": assumptions, "risk_grade": grade}
+
+
+async def calculate_ratios(state: State) -> State:
+    ctx = current()
+    deal = state["facts"]["deal"]
+    out = compute_ratios(state["facts"])
     ctx.tool("calculate_ratios", {"deal_id": deal["id"], "amount": deal["requested_amount"]}, out)
     return {"ratios": out}
 
 
-async def fetch_benchmarks(state: State) -> State:
-    ctx = current()
-    industry = state["facts"]["company"]["industry"]
+def benchmark_facts(industry: str) -> dict[str, Any]:
+    """The static benchmark row for `industry`, as facts for the memo."""
     b = benchmarks.for_industry(industry)
-    out = {
+    return {
         "industry": b.industry,
         "dscr_median": str(b.dscr_median),
         "debt_to_ebitda_median": str(b.debt_to_ebitda_median),
         "current_ratio_median": str(b.current_ratio_median),
         "source": benchmarks.SOURCE,
     }
+
+
+async def fetch_benchmarks(state: State) -> State:
+    ctx = current()
+    industry = state["facts"]["company"]["industry"]
+    out = benchmark_facts(industry)
     ctx.tool("fetch_benchmarks", {"industry": industry}, out)
     return {"benchmark": out}
 
@@ -351,16 +361,28 @@ def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     return ids
 
 
+def render_prompt(facts: dict[str, Any]) -> str:
+    """The user prompt, from the minimised and masked facts."""
+    return f"Deal, account and calculated figures (JSON): {prompts.to_json(facts)}"
+
+
+def sections_call(
+    facts: dict[str, Any], ratios: dict[str, Any], benchmark: dict[str, Any]
+) -> LLMCall[CamDraft]:
+    """The memo's one LLM call (also run by the eval harness, `app.evals`). `ratios` is
+    `compute_ratios(facts)`, `benchmark` is `benchmark_facts(industry)`."""
+    return LLMCall(
+        task=TASK,
+        render=render_prompt,
+        schema=CamDraft,
+        facts={**facts, "calculated": ratios, "benchmark": benchmark},
+        allowed_sources=_allowed(facts),
+    )
+
+
 async def draft_cam_sections(state: State) -> State:
     ctx = current()
-    context = {**state["facts"], "calculated": state["ratios"], "benchmark": state["benchmark"]}
-    draft = await ctx.generate(
-        task=TASK,
-        render=lambda f: f"Deal, account and calculated figures (JSON): {prompts.to_json(f)}",
-        schema=CamDraft,
-        facts=context,
-        allowed_sources=_allowed(state["facts"]),
-    )
+    draft = await sections_call(state["facts"], state["ratios"], state["benchmark"]).run(ctx)
     body = draft.model_dump(mode="json")
     sections = [{"key": k, "title": t, "body": body[k]} for k, t in SECTIONS]
     return {

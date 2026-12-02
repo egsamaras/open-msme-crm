@@ -240,7 +240,7 @@ def test_every_guard_name_has_a_description() -> None:
 
 
 def test_providers_are_the_settings_choices() -> None:
-    assert register.providers() == ["mock", "anthropic", "openai_compatible"]
+    assert register.providers() == ["mock", "anthropic", "openai_compatible", "replay"]
     assert _by_name()["briefing"].providers == register.providers()
 
 
@@ -296,6 +296,21 @@ def test_register_doc_lists_every_card_with_its_actions_and_hashes() -> None:
     assert register_doc._anchor(_by_name()["demo_followup"]) == (
         "follow-up-suggester-demo-demo_followup"
     )
+
+
+def test_the_real_model_guide_points_to_the_writes_made_without_approval() -> None:
+    """docs/real-models.md once said every state change goes through a person and the model never
+    acts on its own, while cards declare writes without approval (KYB verifies a document from
+    the model's extraction when the rules find no discrepancy). The guide must say otherwise."""
+    guide = (register_doc.DOC.parent / "real-models.md").read_text(encoding="utf-8")
+    trust = " ".join(guide.split("## 4. Before you trust it", 1)[1].split())
+    assert "never acts on its own" not in guide
+    assert any(c.writes_without_approval for c in CARDS.values())
+    assert '"Writes without approval" in `docs/AGENT_REGISTER.md`' in trust
+    if any("VERIFIED" in w for w in CARDS["kyb_intake"].writes_without_approval):
+        assert "marked VERIFIED automatically" in trust
+    if CARDS["ews_review"].writes_without_approval:
+        assert "root-cause summary on the signals before any approval" in trust
 
 
 # ---------- GET /api/agents/register ----------

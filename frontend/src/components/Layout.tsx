@@ -19,7 +19,7 @@ import { PersonaSwitcher } from '@/components/PersonaSwitcher'
 import { ResetDemoButton } from '@/components/ResetDemoButton'
 import { Badge } from '@/components/ui'
 import { cn } from '@/lib/cn'
-import { ROLE_LABEL } from '@/lib/format'
+import { aiBadgeLabel, aiBadgeTone, ROLE_LABEL } from '@/lib/format'
 
 type NavItem = { to: string; label: string; icon: LucideIcon; roles?: Role[] }
 
@@ -85,8 +85,8 @@ export function Layout({ user }: { user: User }) {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-end gap-3 border-b border-slate-200 bg-white px-4 py-3 md:px-8">
           {info.data && (
-            <Badge tone={info.data.llm_provider === 'mock' ? 'info' : 'warn'}>
-              AI: {info.data.llm_provider === 'mock' ? 'mock mode' : info.data.llm_provider}
+            <Badge tone={aiBadgeTone(info.data)} className="min-w-0 max-w-full" title={aiBadgeLabel(info.data)}>
+              <span className="truncate">{aiBadgeLabel(info.data)}</span>
             </Badge>
           )}
           {info.data?.dev_persona_switch && (

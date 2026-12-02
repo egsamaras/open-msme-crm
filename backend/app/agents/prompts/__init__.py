@@ -1,10 +1,13 @@
 """Versioned system prompts, one Markdown file per LLM task (`<task>.md` in this package).
 
 Each file opens with a small front-matter header (`id`, `version`, `purpose`) between `---`
-lines; the body is the system prompt. Lines inside a paragraph are joined with single spaces and
+lines; the body is the system prompt. An optional `max_tokens` in the header caps the answer for
+that task in place of `LLM_MAX_TOKENS` (a task with a long answer, such as the credit memo, needs
+more room than the default). Lines inside a paragraph are joined with single spaces and
 paragraphs are separated by a blank line, so a file can be wrapped for reading without changing
-the text the model sees. Every prompt carries a fingerprint: the SHA-256 of that system text. The
-output model's schema has its own hash (`schema_hash`), recorded next to it in the run trace.
+the text the model sees. Every prompt carries a fingerprint: the SHA-256 of that system text (with
+the header's `max_tokens` in front of it when the header sets one). The output model's schema
+has its own hash (`schema_hash`), recorded next to it in the run trace.
 """
 
 import hashlib
@@ -27,10 +30,17 @@ class Prompt:
     version: str
     purpose: str
     system: str
+    max_tokens: int | None = None  # front matter; None means the LLM_MAX_TOKENS setting
 
     @property
     def hash(self) -> str:
-        return sha256(self.system)
+        """The prompt's fingerprint: the system text and, when the header sets one, its own
+        `max_tokens`, which decides whether an answer is cut off. Changing the limit changes the
+        fingerprint, so two runs or scorecards with the same id and version but a different
+        limit never show the same hash. A prompt without one hashes its system text alone."""
+        if self.max_tokens is None:
+            return sha256(self.system)
+        return sha256(f"max_tokens: {self.max_tokens}\n---\n{self.system}")
 
 
 def sha256(text: str) -> str:
@@ -56,6 +66,7 @@ def parse(source: str, *, name: str = "prompt") -> Prompt:
     missing = [k for k in _REQUIRED if not header.get(k)]
     if missing:
         raise ValueError(f"{name}: front matter is missing {', '.join(missing)}")
+    max_tokens = _max_tokens(header.get("max_tokens"), name)
     paragraphs, current = [], []
     for line in lines[end + 1 :]:
         if line.strip():
@@ -72,7 +83,17 @@ def parse(source: str, *, name: str = "prompt") -> Prompt:
         version=header["version"],
         purpose=header["purpose"],
         system="\n\n".join(paragraphs),
+        max_tokens=max_tokens,
     )
+
+
+def _max_tokens(value: str | None, name: str) -> int | None:
+    """The optional `max_tokens` header as a positive whole number."""
+    if value is None:
+        return None
+    if not (value.isascii() and value.isdigit()) or int(value) < 1:
+        raise ValueError(f"{name}: max_tokens must be a positive whole number, not {value!r}")
+    return int(value)
 
 
 @cache

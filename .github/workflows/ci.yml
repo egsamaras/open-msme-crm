@@ -36,6 +36,10 @@ jobs:
       - run: uv run pytest -q --cov=app.services.financial_math --cov-report=term-missing --cov-fail-under=100
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://crm:crm@localhost:5432/crm_test
+      # Eval harness smoke check: every case runs on the mock provider (no key, no database) and
+      # the scorecard validates. Mock results are not evidence of model behaviour.
+      - run: uv run python -m app.evals --provider mock --out evals-out
+      - run: uv run python -m app.evals --validate evals-out/scorecard.json
 
   frontend:
     runs-on: ubuntu-latest

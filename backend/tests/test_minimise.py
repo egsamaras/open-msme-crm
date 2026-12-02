@@ -655,7 +655,7 @@ async def test_kyb_extraction_sees_the_document_text_unmasked_but_not_its_file_n
     out = await ctx.generate(
         task=kyb.TASK,
         render=lambda d: f"Document id: {d['id']}\n<document>\n{d['text']}\n</document>",
-        schema=kyb._Extraction,
+        schema=kyb.Extraction,
         facts=doc,
         allowed_sources={uuid.UUID(doc_id)},
     )

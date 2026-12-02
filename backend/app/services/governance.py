@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import cards
 from app.agents.actions import LOCKED_FIELDS
+from app.agents.cassettes import ReplayProvider
 from app.agents.minimise import PSEUDONYMISATION
 from app.core.config import get_settings
 from app.models import AgentRun, ApprovalItem, AuditEvent
@@ -129,11 +130,16 @@ FAILURE_KINDS = ("citation", "guard_block", "pseudonymisation", "other")
 
 def failure_kind(trace: list[dict[str, Any]]) -> str:
     """Why a failed run failed: its runtime `error` event, or failing that its last failed `llm`
-    call; a `GuardError` is a pseudonymisation failure when the blocking guard was that one."""
+    call; a `GuardError` is a pseudonymisation failure when the blocking guard was that one. An
+    attempt that was repaired (`outcome: repaired`) did not fail the run, so it never counts."""
     error = next((e.get("error") for e in reversed(trace) if e.get("type") == "error"), None)
     if error not in ("CitationError", "GuardError"):
         llm_error = next(
-            (e["error"] for e in reversed(trace) if e.get("type") == "llm" and e.get("error")),
+            (
+                e["error"]
+                for e in reversed(trace)
+                if e.get("type") == "llm" and e.get("error") and e.get("outcome") != "repaired"
+            ),
             None,
         )
         error = llm_error.get("type") if isinstance(llm_error, dict) else error
@@ -231,7 +237,12 @@ def run_stats(
             failures[failure_kind(run.trace)] += 1
         raised += warning_count(run.trace)
         for e in run.trace:
-            if e.get("type") == "llm":
+            if e.get("type") == "llm" and e.get("provider") != ReplayProvider.name:
+                # A replayed call (LLM_PROVIDER=replay) answered from a cassette: no model was
+                # called and nothing was paid, so it adds no call, tokens, time or cost. Its
+                # trace keeps the recorded token counts for reference only.
+                # Every attempt is a model call that was made and paid for, a repair included,
+                # so each one counts towards the calls, the tokens and the time.
                 calls += 1
                 # A call that failed before the provider answered records no tokens or ms; it
                 # counts as a call but stays out of the averages, which would otherwise be

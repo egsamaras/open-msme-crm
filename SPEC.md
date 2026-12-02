@@ -32,7 +32,8 @@ Monorepo: `/backend`, `/frontend`, root `docker-compose.yml`.
 - PostgreSQL 16 (Docker Compose). Async SQLAlchemy 2.x with `asyncpg`. Alembic migrations.
 - LangGraph 1.x with `langgraph-checkpoint-postgres` (`AsyncPostgresSaver`).
 - LLM providers behind one interface: `mock` (default), `anthropic`, `openai_compatible`
-  (any OpenAI-compatible base URL: vLLM, Ollama, LM Studio, a hosted gateway).
+  (any OpenAI-compatible base URL: vLLM, Ollama, LM Studio, a hosted gateway), and `replay`
+  (answers recorded earlier from a real provider, played back with no model call).
 - Server-Sent Events via `sse-starlette` for agent progress.
 - Auth: JWT in an HTTP-only cookie, argon2 password hashing (`pwdlib`), RBAC as FastAPI dependencies.
 
@@ -89,10 +90,14 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
   summary, resolution note, detected at, resolved by/at.
 - **AgentRun** — `thread_id` (the LangGraph thread), optional `parent_run_id`, agent name,
   triggered by, company/deal, status (`RUNNING`, `AWAITING_APPROVAL`, `COMPLETED`, `FAILED`,
-  `REJECTED`), `trace` (JSONB: ordered node events, tool inputs/outputs, cited record ids, latency,
-  token usage; for each LLM call the versioned prompt's id, version and SHA-256, the output schema's
+  `REJECTED`), `trace` (JSONB: ordered node events, tool inputs/outputs, cited record ids (`cited`: only the
+  ids the call was given, with `cited_count` for all it cited; ids it was not given in
+  `rejected_citations`, capped at 20, with `rejected_citations_count`), latency,
+  token usage; for each LLM call the versioned prompt's id, version and SHA-256 (of the system
+  text, plus the front matter's `max_tokens` when one is set), the output schema's
   hash, model parameters, the data `manifest` (field paths sent, count withheld), the capped prompts
-  and raw answer, and any parse or citation error), `result` (JSONB: what the graph produced, such as a briefing or a draft memo, saved
+  and raw answer, and any parse or citation error; one event per attempt, with `attempt`,
+  `attempts_allowed` and `outcome`), `result` (JSONB: what the graph produced, such as a briefing or a draft memo, saved
   whenever the run pauses or ends), timestamps.
 - **ApprovalItem** — agent run, `thread_id`, `idempotency_key` (**unique**), action type
   (`SEND_EMAIL`, `CREATE_TASK`, `ESCALATE_EWS`, `SUBMIT_CAM`, `FLAG_KYB`, `UPDATE_KYB_RECORD`),
@@ -174,9 +179,80 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
    approval decision and state change writes an `AuditEvent`.
 8. **Mock mode is the real system.** With `LLM_PROVIDER=mock` (default), the real graphs,
    checkpointer, tools and interrupt/resume run end to end. Only the LLM call returns deterministic
-   output. Tests and CI use mock mode.
+   output. Tests and CI use mock mode or test fakes, never a real model. A real provider is built once when the app starts: a missing
+   setting (`ANTHROPIC_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`; a blank `LLM_MODEL` for either real
+   provider, and an unset one for `openai_compatible`, since only `anthropic` falls back to
+   `claude-sonnet-5-5`) or package stops it with a message naming what to set, and any error building the provider during a run ends that run `FAILED`
+   with an `error` trace event, never stuck `RUNNING`. `GET /api/info` reports `llm_model` (null
+   in mock and replay mode and to a signed-out caller; a model named by a local path is cut to
+   its last part); the header badge reads "AI: mock mode", "AI: replay" (replay calls
+   no model) or "AI: <provider> · <model>".
+   **Record and replay** (`app/agents/cassettes.py`): with `LLM_RECORD_CASSETTES=<dir>` (refused
+   when `ENVIRONMENT=production`) a real provider's answers are also written as cassettes, one
+   JSON file per call keyed by the SHA-256 of the task, the system prompt's hash, the schema hash,
+   the user prompt, the call's `max_tokens` and its attempt number; a cassette keeps
+   those hashes (never the user prompt), the model, the parsed answer, the raw text, the stop
+   reason, the tokens, the call's time, what the provider added to the system prompt (the schema
+   under `json_mode`; the whole system prompt only if a provider rewrote it instead), whether its
+   method enforced the schema (`constrains_schema`), when it was recorded and a `source` saying
+   how it was made. An answer that
+   failed the schema is recorded too (its error and raw text), so a repair replays: each attempt
+   has its own key, even when two attempts send the same prompt. A cassette that can't be written
+   is logged as a warning and skipped, never failing the call or hiding its error. `LLM_PROVIDER=replay` with `LLM_CASSETTE_DIR`
+   (required, checked at boot) answers from them as `replay:<recorded model>`, validates each
+   stored answer against today's schema (a schema change is a clear error) and names the task and
+   key of a missing cassette and how to record it. Any change to the prompt or the token limit (`LLM_MAX_TOKENS` or the prompt's `max_tokens`)
+   changes the key; the model is not in it, so one folder holds one model's recording. A
+   prompt that includes today's date needs a new recording each day; the eval harness uses fixed
+   facts. Cassettes hold the model's answers about the facts it was given, so they must only ever
+   hold synthetic data (pseudonymised tasks carry tokens, not names). The repository ships no real
+   recordings; tests write cassettes through the recorder around a scripted fake.
+   **Bounded repair:** an answer that fails the output schema (`ModelOutputError`) or cites ids it
+   was not given (`CitationError`) is asked for again, up to `LLM_REPAIR_ATTEMPTS` more times
+   (default 1, at most 3, 0 off), with the same system prompt and the same minimised,
+   pseudonymised user prompt plus a short note: the schema check's field locations and messages
+   (`ModelOutputError.problems`, without input values or any quote of the model's answer, masked
+   again) or the rejected ids, and to answer using only the records given. Nothing else is
+   repaired (a blocking guard, a provider error, an answer cut off at its token limit, stop reason
+   `max_tokens`/`length`, which fails at once naming the one limit that applied: the prompt's
+   `max_tokens` when its front matter sets one, else `LLM_MAX_TOKENS`; an answer cut off by the
+   context window, stop reason `model_context_window_exceeded`, which fails at once saying a
+   higher limit won't help; an answer the model refused or the provider filtered, stop reason
+   `refusal`/`content_filter`, which fails at once, an OpenAI-compatible refusal sent with
+   finish reason `stop` and a `refusal` field counting as `refusal`), and a bad last attempt fails the run with its error; rejected
+   citations are never dropped. Each attempt is its own `llm` trace event (`attempt`,
+   `attempts_allowed`, `outcome`: `ok`, `repaired` when a retry follows, `failed`); guard events
+   belong only to the attempt whose answer counted. The real clients get `LLM_TIMEOUT_SECONDS` (for
+   `openai_compatible` as the SDK's timeout, keeping its 5-second connect limit, or less when the
+   setting is shorter; for `anthropic` as one float that covers connecting too) and
+   `LLM_MAX_RETRIES`; each call gets `max_tokens` from the prompt file's front matter or else
+   `LLM_MAX_TOKENS`, recorded in the event's `params`.
+   **Eval harness** (`app/evals/`, `uv run python -m app.evals`, guide in `docs/real-models.md`):
+   versioned synthetic cases for every LLM task (at least two golden cases each, and an
+   adversarial KYB corpus of prompt-injection documents) run through the same `ctx.generate`
+   call the graph makes (each graph exposes it as an `LLMCall`), with an in-memory tracer and no
+   database. Each case is scored on whether it ran (and why not), schema, citations, guards,
+   expectations, repairs, latency and tokens, into `scorecard.json` (validated against a pydantic
+   model) and `scorecard.md`, stamped with provider, model, every prompt's id, version and hash,
+   the case-set version and the git commit (the base URL only as scheme, host and port, and
+   folders never as absolute paths). `--provider` overrides `LLM_PROVIDER` (without it,
+   the configured provider runs; the mock smoke check is `--provider mock`); a real
+   provider needs `--yes`, or the harness prints how many calls it would make and exits 2;
+   `--record` and `--cassettes` record and replay (without `--record`, a real provider records
+   where `LLM_RECORD_CASSETTES` says). `schema_fields_only` and `absent_text` read every JSON
+   object and tool call in each raw answer (a tool call whose arguments were not valid JSON
+   is searched as text); token sums leave out attempts that were answered, or timed out after
+   sending, with no count reported, which the scorecard counts as `unmetered_calls` (the sums are
+   then a lower bound; provider errors raised before an answer are not counted, and timeouts the
+   client retried by itself are never seen, so an exact count needs `LLM_MAX_RETRIES=0`); `--validate`
+   checks every total against the cases; where the provider's method enforces the schema
+   (Anthropic `json_schema`) `schema_fields_only` can't fail and is listed as not applicable
+   instead of counted. Mock results pass by construction and are not
+   evidence of model behaviour, and the scorecard says so; CI runs the mock suite and validates
+   its scorecard as a smoke check.
 9. **Data residency.** Seed data is synthetic. The README warns against sending real customer data to
-   an external model and documents `openai_compatible` for self-hosted models.
+   an external model and documents `openai_compatible` for self-hosted models
+   (`docs/real-models.md`).
    **Data minimisation, enforced in code:** each LLM task declares a `DataPolicy`
    (`app/agents/minimise.py`, registered next to its graph): the field paths of the facts that may
    reach the model (dotted, `[]` for list items; a path takes everything under it). `ctx.generate`
@@ -284,7 +360,9 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
     `LOCKED_FIELDS` never appear since they can't change); runs by status and why failed runs
     failed, from their trace (citation error, blocking guard, pseudonymisation failure, other);
     guard warnings raised, and decisions that acknowledged them (from the `approval.resolved`
-    audit events); LLM calls, tokens and latency per agent from the `llm` trace events, with an
+    audit events); LLM calls (every attempt, a repair included, is a call; a replayed call,
+    provider `replay`, adds no call, tokens, time or cost), tokens and latency per
+    agent from the `llm` trace events, with an
     optional cost at `GOVERNANCE_COST_PER_1K_TOKENS`, labelled illustrative, never a real price.
     Approvals fall in the window by when they were proposed, runs by when they started. The same
     diff is served on each decided card as `ApprovalOut.edits` (`[{path, before, after}]`).
@@ -521,9 +599,16 @@ Each phase ends with all checks in CLAUDE.md green and a short summary, then sto
 
 All settings come from environment variables via `pydantic-settings`; `.env.example` lists every one.
 Key ones: `ENVIRONMENT`, `DATABASE_URL`, `CHECKPOINT_DATABASE_URL`, `JWT_SECRET`,
-`LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible`), `MOCK_LLM_LATENCY_MS` (mock pacing for
-demos, default 0), `LLM_MODEL`, `LLM_BASE_URL`,
-`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEFAULT_CURRENCY`, `UBO_THRESHOLD_PCT`,
+`LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible` | `replay`), `LLM_CASSETTE_DIR`
+(required for `replay`), `LLM_RECORD_CASSETTES` (a folder; `anthropic` and `openai_compatible`
+only; refused in production), `MOCK_LLM_LATENCY_MS` (mock pacing for
+demos, default 0), `LLM_MODEL`, `LLM_BASE_URL` (required for `openai_compatible`),
+`ANTHROPIC_API_KEY` (required for `anthropic`), `OPENAI_API_KEY`, `LLM_REPAIR_ATTEMPTS` (default 1,
+0 to 3), `LLM_TIMEOUT_SECONDS` (600: answers are not streamed, so it covers the whole answer), `LLM_MAX_RETRIES` (2), `LLM_MAX_TOKENS` (8192; a prompt's
+`max_tokens` front matter replaces it for that task), `LLM_MAX_TOKENS_FIELD` (`openai_compatible`
+only: `max_completion_tokens`, the default, or `max_tokens`), `LLM_STRUCTURED_METHOD`
+(`json_schema`, the default when empty, or `function_calling` for either provider; `json_mode`
+for `openai_compatible` only, with the schema written into the system prompt), `DEFAULT_CURRENCY`, `UBO_THRESHOLD_PCT`,
 `KYB_MAX_VALIDITY_YEARS`, EWS thresholds, `GOVERNANCE_COST_PER_1K_TOKENS` (an illustrative price
 per 1,000 tokens for the Governance page, unset by default, never a real price). The kill switch
 is data (`agent_controls`), not a setting.

@@ -795,7 +795,7 @@ export interface paths {
          * @description Public (the sign-in page reads it), so the pause notices carry no names of staff, and the
          *     admins' free-text reasons only go to signed-in users: a reason may name a customer or a
          *     colleague. Signed out, each pause is its scope, title and time, and `blocked` says only what
-         *     is paused.
+         *     is paused; the model name goes to signed-in users only, and never as a local path.
          */
         get: operations["info"];
         put?: never;
@@ -1233,6 +1233,8 @@ export interface components {
             dev_persona_switch: boolean;
             /** Environment */
             environment: string;
+            /** Llm Model */
+            llm_model: string | null;
             /** Llm Provider */
             llm_provider: string;
         };
@@ -2006,7 +2008,10 @@ export interface components {
         };
         /**
          * LlmUsage
-         * @description From the runs' `llm` trace events (failed calls included).
+         * @description From the runs' `llm` trace events (failed calls included). Each attempt is one call: a
+         *     repair call (`LLM_REPAIR_ATTEMPTS`) counts as a call of its own, and its tokens count too.
+         *     A replayed call (provider `replay`, `LLM_PROVIDER=replay`) called no model and adds no
+         *     call, tokens, time or cost.
          */
         LlmUsage: {
             /**

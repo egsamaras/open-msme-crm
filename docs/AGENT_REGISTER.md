@@ -24,7 +24,7 @@ Prepares a relationship manager for a client meeting: account health, talking po
 | Data categories | `today`, `company`, `facilities`, `snapshots`, `documents`, `open_signals`, `recent_interactions`, `open_deals`, `computed` |
 | Pseudonymised | yes |
 | Guards | `pseudonymisation`, `citation_check`, `number_grounding` |
-| Providers | `mock`, `anthropic`, `openai_compatible` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
 
 **Actions it may propose**
 
@@ -66,7 +66,7 @@ Drafts the six sections of a credit memo for a deal in credit underwriting. Rati
 | Data categories | `deal`, `company`, `facilities`, `snapshots`, `open_signals`, `documents`, `owners`, `calculated`, `benchmark` |
 | Pseudonymised | yes |
 | Guards | `pseudonymisation`, `citation_check`, `number_grounding` |
-| Providers | `mock`, `anthropic`, `openai_compatible` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
 
 **Actions it may propose**
 
@@ -93,7 +93,7 @@ Draft the credit appraisal memo sections around the calculated ratios and scorec
 | | |
 |---|---|
 | Prompt | `cam_draft.sections` version 2 |
-| Prompt SHA-256 | `5db0c6c5cc9cf2e0f724770dca810d4dd0ad89a86f232bdc18af2f6e6f4e5457` |
+| Prompt SHA-256 | `9533787e8b312b38575f3d675c499680b0d4cd7932798b21583547e636fe736b` |
 | Data sent to the model | `deal` (`id`, `title`, `product`, `requested_amount`, `stage`); `company` (`id`, `name`, `legal_name`, `country`, `industry`, `tier`, `annual_turnover`, `currency`, `risk_rating`, `kyb_status`); `facilities`; `snapshots`; `open_signals`; `documents`; `owners` (`name`, `ownership_pct`, `is_ubo`, `pep`, `sanctions`); `calculated`; `benchmark` |
 | Pseudonymised | yes: `owners[].name` |
 | Guards | `pseudonymisation` (blocks), `citation_check` (blocks), `number_grounding` (warns) |
@@ -110,7 +110,7 @@ For one company flagged by the portfolio scan: explains the likely cause of its 
 | Data categories | `company`, `signals`, `relationship_manager`, `contact`, `analysis` |
 | Pseudonymised | yes |
 | Guards | `pseudonymisation`, `citation_check`, `number_grounding`, `client_language` |
-| Providers | `mock`, `anthropic`, `openai_compatible` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
 
 **Actions it may propose**
 
@@ -197,7 +197,7 @@ Extracts fields from an uploaded licence, CR certificate, financial statement or
 | Data categories | `id`, `doc_type`, `text` |
 | Pseudonymised | no |
 | Guards | `citation_check`, `extraction_grounding` |
-| Providers | `mock`, `anthropic`, `openai_compatible` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
 
 **Actions it may propose**
 
@@ -244,7 +244,7 @@ Proposes one follow-up task for an account, to exercise the whole agent machiner
 | Data categories | `company`, `facilities`, `latest_snapshot` |
 | Pseudonymised | no |
 | Guards | `citation_check` |
-| Providers | `mock`, `anthropic`, `openai_compatible` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
 
 **Actions it may propose**
 

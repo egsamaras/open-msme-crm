@@ -38,7 +38,9 @@ def test_every_llm_task_has_a_versioned_prompt_and_a_mock() -> None:
     for task, p in reg.items():
         assert p.id == task and p.version and p.purpose and p.system
         assert task in llm._MOCK_HANDLERS
-        assert p.hash == prompts.sha256(p.system) and len(p.hash) == 64
+        assert len(p.hash) == 64
+        if p.max_tokens is None:
+            assert p.hash == prompts.sha256(p.system)
     with pytest.raises(LookupError):
         prompts.get("no.such.task")
 
@@ -84,6 +86,19 @@ class _A(BaseModel):
 class _B(BaseModel):
     text: str
     extra: int
+
+
+def test_a_prompts_own_max_tokens_is_part_of_its_hash() -> None:
+    """The limit in the front matter decides whether an answer is cut off, so changing it
+    changes the fingerprint even when the text and version stay the same."""
+    plain = prompts.parse(SOURCE)
+    with_limit = prompts.parse(SOURCE.replace("version: 2\n", "version: 2\nmax_tokens: 12000\n"))
+    lower = prompts.parse(SOURCE.replace("version: 2\n", "version: 2\nmax_tokens: 4000\n"))
+    assert with_limit.system == plain.system == lower.system
+    assert with_limit.max_tokens == 12000
+    assert len({plain.hash, with_limit.hash, lower.hash}) == 3
+    memo = prompts.get("cam_draft.sections")
+    assert memo.max_tokens is not None and memo.hash != prompts.sha256(memo.system)
 
 
 def test_schema_hash_follows_the_output_model() -> None:
@@ -159,7 +174,7 @@ async def test_a_parse_failure_is_traced_and_fails_the_run(
                 detail="title: Field required",
                 model="fake-1",
                 raw_text="x" * (TRACE_TEXT_CAP + 10),
-                stop_reason="max_tokens",
+                stop_reason="end_turn",  # a cut-off answer is not repaired (test_llm_repair)
                 input_tokens=900,
                 output_tokens=4096,
                 ms=12,
@@ -170,8 +185,11 @@ async def test_a_parse_failure_is_traced_and_fails_the_run(
     assert run["status"] == "FAILED"
     e = _llm_event(run)
     assert e["error"] == {"type": "ModelOutputError", "message": "title: Field required"}
-    assert e["model"] == "fake-1" and e["stop_reason"] == "max_tokens"
-    assert e["params"] == {"temperature": 0, "max_tokens": 4096}
+    assert e["model"] == "fake-1" and e["stop_reason"] == "end_turn"
+    # The provider's max_tokens is replaced by the task's own limit (LLM_MAX_TOKENS here).
+    assert e["params"] == {"temperature": 0, "max_tokens": 8192}
+    assert (e["attempt"], e["attempts_allowed"], e["outcome"]) == (1, 2, "repaired")
+    assert [x["outcome"] for x in run["trace"] if x["type"] == "llm"] == ["repaired", "failed"]
     assert len(e["response"]) == TRACE_TEXT_CAP and e["response_chars"] == TRACE_TEXT_CAP + 10
     assert e["prompt_hash"] == prompts.get(demo_followup.TASK).hash
     last = run["trace"][-1]
@@ -209,6 +227,28 @@ async def test_uncited_ids_are_traced_with_the_error(
     e = _llm_event(run)
     assert e["error"]["type"] == "CitationError" and len(e["rejected_citations"]) == 1
     assert e["response"]  # the answer that was rejected is kept for review
+
+
+async def test_cited_records_skip_a_repaired_attempt(
+    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Attempt 1 cites the account (allowed) and a stray id, so it is repaired; attempt 2 cites
+    only a facility. The run view lists what the accepted answer used: the facility alone."""
+    answers: list[demo_followup.FollowUpDraft] = []
+
+    def stray_then_facility(facts: dict[str, Any]) -> demo_followup.FollowUpDraft:
+        draft = demo_followup._mock_draft(facts)
+        company, facility = draft.source_record_ids
+        cited = [company, uuid.uuid4()] if not answers else [facility]
+        answers.append(draft.model_copy(update={"source_record_ids": cited}))
+        return answers[-1]
+
+    monkeypatch.setitem(llm._MOCK_HANDLERS, demo_followup.TASK, stray_then_facility)
+    run = await _run_demo(client)
+    assert [e["outcome"] for e in run["trace"] if e["type"] == "llm"] == ["repaired", "ok"]
+    facility = answers[-1].source_record_ids[0]
+    assert str(FALCON) in _llm_event(run)["cited"]  # the thrown-away answer cited the account
+    assert {c["id"] for c in run["cited_records"]} == {str(facility)}
 
 
 # ---------- real-provider path (no network: a stand-in chat model) ----------
@@ -276,9 +316,9 @@ def test_real_providers_trace_their_parameters() -> None:
     from app.core.config import Settings
 
     s = Settings(llm_provider="anthropic", anthropic_api_key="test-key", llm_model="m")
-    assert llm.build_provider(s).params == {"temperature": 0, "max_tokens": 4096}
+    assert llm.build_provider(s).params == {"max_tokens": 8192}  # no temperature: see below
     s = Settings(llm_provider="openai_compatible", llm_base_url="http://127.0.0.1:1", llm_model="m")
-    assert llm.build_provider(s).params == {"temperature": 0}
+    assert llm.build_provider(s).params == {"temperature": 0, "max_tokens": 8192}
 
 
 # ---------- fingerprint on approvals ----------

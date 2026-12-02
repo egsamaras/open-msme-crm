@@ -156,53 +156,67 @@ async def _flush(
         await session.commit()
 
 
-async def execute(run_id: uuid.UUID, graph_input: dict[str, Any] | Command[Any]) -> AgentRunStatus:
-    """Run (or resume) a graph until it finishes or pauses at an interrupt."""
+async def _context(run_id: uuid.UUID, tracer: Tracer) -> AgentContext:
+    """The context a run's nodes see. Builds the LLM provider, so it can raise."""
     async with get_sessionmaker()() as session:
         run = await session.get(AgentRun, run_id)
         assert run is not None
-        ctx = AgentContext(
+        return AgentContext(
             run_id=run.id,
             thread_id=run.thread_id,
             agent_name=run.agent_name,
             user_id=run.triggered_by_id,
             llm=get_llm(),
-            tracer=Tracer(),
+            tracer=tracer,
         )
+
+
+async def _drive(
+    run_id: uuid.UUID, ctx: AgentContext, graph_input: dict[str, Any] | Command[Any]
+) -> tuple[AgentRunStatus, dict[str, Any] | None]:
+    """Stream the graph until it ends or pauses; return the run's new status and its `result`."""
     graph = compiled_graph(ctx.agent_name)
     config = {"configurable": {"thread_id": ctx.thread_id}}
-    token = set_context(ctx)
+    last = time.perf_counter()
+    async for chunk in graph.astream(graph_input, config, stream_mode="updates"):
+        for node, update in chunk.items():
+            now = time.perf_counter()
+            if node == "__interrupt__":
+                for intr in update:
+                    ctx.tracer.add("interrupt", **dict(intr.value))
+            else:
+                ctx.tracer.add("node", node=node, ms=int((now - last) * 1000))
+            last = now
+        await _flush(run_id, ctx.tracer)
+    snapshot = await graph.aget_state(config)
+    # A graph may publish what it produced (a briefing, a draft memo) under `result`.
+    result = snapshot.values.get("result")
+    if snapshot.next:
+        return AgentRunStatus.AWAITING_APPROVAL, result
+    decisions = [a.get("decision") for a in (snapshot.values.get("approvals") or {}).values()]
+    rejected = bool(decisions) and not any(d in APPROVED for d in decisions)
+    return (AgentRunStatus.REJECTED if rejected else AgentRunStatus.COMPLETED), result
+
+
+async def execute(run_id: uuid.UUID, graph_input: dict[str, Any] | Command[Any]) -> AgentRunStatus:
+    """Run (or resume) a graph until it finishes or pauses at an interrupt.
+
+    Every failure, building the LLM provider and compiling the graph included, ends the run
+    FAILED with an `error` trace event, so a run never stays RUNNING."""
+    tracer = Tracer()
     status = AgentRunStatus.RUNNING
     result: dict[str, Any] | None = None
     try:
-        last = time.perf_counter()
-        async for chunk in graph.astream(graph_input, config, stream_mode="updates"):
-            for node, update in chunk.items():
-                now = time.perf_counter()
-                if node == "__interrupt__":
-                    for intr in update:
-                        ctx.tracer.add("interrupt", **dict(intr.value))
-                else:
-                    ctx.tracer.add("node", node=node, ms=int((now - last) * 1000))
-                last = now
-            await _flush(run_id, ctx.tracer)
-        snapshot = await graph.aget_state(config)
-        # A graph may publish what it produced (a briefing, a draft memo) under `result`.
-        result = snapshot.values.get("result")
-        if snapshot.next:
-            status = AgentRunStatus.AWAITING_APPROVAL
-        else:
-            decisions = [
-                a.get("decision") for a in (snapshot.values.get("approvals") or {}).values()
-            ]
-            rejected = bool(decisions) and not any(d in APPROVED for d in decisions)
-            status = AgentRunStatus.REJECTED if rejected else AgentRunStatus.COMPLETED
+        ctx = await _context(run_id, tracer)
+        token = set_context(ctx)
+        try:
+            status, result = await _drive(run_id, ctx, graph_input)
+        finally:
+            reset_context(token)
     except Exception as e:
-        ctx.tracer.add("error", error=type(e).__name__, message=str(e)[:500])
+        tracer.add("error", error=type(e).__name__, message=str(e)[:500])
         status = AgentRunStatus.FAILED
-    finally:
-        reset_context(token)
-    await _flush(run_id, ctx.tracer, status, result)
+    await _flush(run_id, tracer, status, result)
     return status
 
 

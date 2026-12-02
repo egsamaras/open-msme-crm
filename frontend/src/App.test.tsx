@@ -83,6 +83,41 @@ describe('App', () => {
     expect(screen.queryByRole('link', { name: 'Governance' })).not.toBeInTheDocument()
   })
 
+  it('names the provider and model in the header badge for a real model', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'anthropic', llm_model: 'test-model-1', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    expect(await screen.findByText('AI: anthropic · test-model-1')).toBeInTheDocument()
+    expect(screen.queryByText('AI: mock mode')).not.toBeInTheDocument()
+  })
+
+  it('gives a replay badge the calm colour, not the live-model amber', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'replay', llm_model: null, dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    const badge = (await screen.findByText('AI: replay')).closest('[title]')
+    expect(badge).toHaveClass('bg-brand-50')
+    expect(badge).not.toHaveClass('bg-amber-50')
+  })
+
+  it('lets a long model name shrink and cut off instead of widening the header', async () => {
+    const label = 'AI: openai_compatible · Qwen/Qwen2.5-72B-Instruct-GPTQ-Int4'
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'openai_compatible', llm_model: 'Qwen/Qwen2.5-72B-Instruct-GPTQ-Int4', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    const text = await screen.findByText(label)
+    expect(text).toHaveClass('truncate')
+    const badge = text.closest('[title]')
+    expect(badge).toHaveAttribute('title', label)
+    expect(badge).toHaveClass('max-w-full', 'min-w-0', 'bg-amber-50')
+  })
+
   it.each([RM, CREDIT])('hides the governance page from $role', async (me) => {
     renderApp({
       'GET /api/auth/session': () => json(200, { user: me }),

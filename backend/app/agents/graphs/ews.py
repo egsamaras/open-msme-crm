@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import minimise, prompts, runtime
 from app.agents.cards import AgentCard
-from app.agents.context import current
+from app.agents.context import LLMCall, current
 from app.agents.hitl import Proposal, add_approval_step
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
@@ -508,16 +508,30 @@ async def load_signals(state: ReviewState) -> ReviewState:
     return {"context": facts}
 
 
+def render_root_cause(facts: dict[str, Any]) -> str:
+    """The root-cause user prompt, from the minimised and masked facts."""
+    return f"Signals and account facts (JSON): {prompts.to_json(facts)}"
+
+
+def render_draft(facts: dict[str, Any]) -> str:
+    """The draft user prompt, from the minimised and masked facts."""
+    return f"Facts (JSON): {prompts.to_json(facts)}"
+
+
+def root_cause_call(context: dict[str, Any]) -> LLMCall[RootCause]:
+    """The root-cause LLM call (also run by the eval harness, `app.evals`)."""
+    return LLMCall(
+        task=f"{REVIEW}.root_cause",
+        render=render_root_cause,
+        schema=RootCause,
+        facts=context,
+        allowed_sources=_allowed(context),
+    )
+
+
 async def analyse_root_cause(state: ReviewState) -> ReviewState:
     ctx = current()
-    facts = state["context"]
-    out = await ctx.generate(
-        task=f"{REVIEW}.root_cause",
-        render=lambda f: f"Signals and account facts (JSON): {prompts.to_json(f)}",
-        schema=RootCause,
-        facts=facts,
-        allowed_sources=_allowed(facts),
-    )
+    out = await root_cause_call(state["context"]).run(ctx)
     async with get_sessionmaker()() as session:
         for sig in await session.scalars(
             select(EarlyWarningSignal).where(
@@ -539,7 +553,7 @@ ROUTE_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
-def _route(context: dict[str, Any]) -> str:
+def route_for(context: dict[str, Any]) -> str:
     """Which approval the review proposes: escalation, outreach (the email) or call."""
     if {s["severity"] for s in context["signals"]} & ESCALATE:
         return "escalation"
@@ -547,24 +561,28 @@ def _route(context: dict[str, Any]) -> str:
     return "outreach" if contact and contact.get("email") else "call"
 
 
-async def draft_outreach(state: ReviewState) -> ReviewState:
-    ctx = current()
-    facts = {**state["context"], "analysis": state["analysis"]}
-    out = await ctx.generate(
+def draft_call(context: dict[str, Any], analysis: dict[str, Any]) -> LLMCall[OutreachDraft]:
+    """The draft LLM call (also run by the eval harness, `app.evals`)."""
+    return LLMCall(
         task=f"{REVIEW}.draft",
-        render=lambda f: f"Facts (JSON): {prompts.to_json(f)}",
+        render=render_draft,
         schema=OutreachDraft,
-        facts=facts,
-        allowed_sources=_allowed(state["context"]),
+        facts={**context, "analysis": analysis},
+        allowed_sources=_allowed(context),
         # Only the chosen route's fields reach a person: the email (and its client-language
         # check) only on the outreach route, the escalation summary only on the escalation one.
-        shown_fields=ROUTE_FIELDS[_route(state["context"])],
+        shown_fields=ROUTE_FIELDS[route_for(context)],
     )
+
+
+async def draft_outreach(state: ReviewState) -> ReviewState:
+    ctx = current()
+    out = await draft_call(state["context"], state["analysis"]).run(ctx)
     return {"draft": out.model_dump(mode="json")}
 
 
 def choose_action(state: ReviewState) -> str:
-    return f"propose_{_route(state['context'])}"
+    return f"propose_{route_for(state['context'])}"
 
 
 def _rationale(state: dict[str, Any]) -> str:

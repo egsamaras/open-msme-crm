@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from app.agents import minimise, prompts
 from app.agents.cards import AgentCard
-from app.agents.context import current
+from app.agents.context import LLMCall, current
 from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
 from app.db.session import get_sessionmaker
@@ -423,17 +423,26 @@ def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     return ids
 
 
+def render_prompt(facts: dict[str, Any]) -> str:
+    """The user prompt, from the minimised and masked facts."""
+    return f"Account facts and computed metrics (JSON): {prompts.to_json(facts)}"
+
+
+def synthesis_call(facts: dict[str, Any], metrics: dict[str, Any]) -> LLMCall[Briefing]:
+    """The briefing's one LLM call (also run by the eval harness, `app.evals`)."""
+    return LLMCall(
+        task=TASK,
+        render=render_prompt,
+        schema=Briefing,
+        facts={**facts, "computed": metrics},
+        allowed_sources=_allowed(facts),
+    )
+
+
 async def synthesize_briefing(state: State) -> State:
     ctx = current()
     facts, metrics = state["facts"], state["metrics"]
-    context = {**facts, "computed": metrics}
-    out = await ctx.generate(
-        task=TASK,
-        render=lambda f: f"Account facts and computed metrics (JSON): {prompts.to_json(f)}",
-        schema=Briefing,
-        facts=context,
-        allowed_sources=_allowed(facts),
-    )
+    out = await synthesis_call(facts, metrics).run(ctx)
     allowed_products = {c["product"] for c in metrics["product_candidates"]}
     kept = [p for p in out.product_ideas if p.product.value in allowed_products]
     if len(kept) != len(out.product_ideas):

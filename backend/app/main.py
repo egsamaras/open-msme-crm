@@ -8,6 +8,7 @@ from fastapi.routing import APIRoute
 
 from app.agents import graphs  # noqa: F401  (importing registers the agent graphs)
 from app.agents.checkpointer import close_checkpointer, open_checkpointer
+from app.agents.llm import check_llm_at_boot
 from app.api.routes import (
     accounts,
     agents,
@@ -38,6 +39,9 @@ async def agent_paused(_: Request, exc: Exception) -> JSONResponse:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    # First, before any connection: a misconfigured LLM stops the app here, with a message naming
+    # the setting or package, rather than failing the first agent run.
+    check_llm_at_boot()
     await open_checkpointer(get_settings().checkpoint_database_url)
     try:
         yield

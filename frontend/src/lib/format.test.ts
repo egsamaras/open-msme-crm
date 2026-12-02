@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { inTimezone } from '@/test/dates'
 import {
+  aiBadgeLabel,
+  aiBadgeTone,
   countOf,
   daysUntil,
   expiryLabel,
@@ -75,5 +77,29 @@ describe('format', () => {
     expect(formatDuration(86_250)).toBe('1.0 d')
     expect(formatDuration(3_540)).toBe('59 min')
     expect(formatDuration(86_040)).toBe('23.9 h')
+  })
+})
+
+describe('aiBadgeLabel', () => {
+  it('says mock mode and nothing more for the mock provider', () => {
+    expect(aiBadgeLabel({ llm_provider: 'mock', llm_model: null })).toBe('AI: mock mode')
+  })
+
+  it('names the provider and model for a real provider', () => {
+    expect(aiBadgeLabel({ llm_provider: 'anthropic', llm_model: 'test-model-1' })).toBe('AI: anthropic · test-model-1')
+    expect(aiBadgeLabel({ llm_provider: 'openai_compatible', llm_model: null })).toBe('AI: openai_compatible')
+  })
+
+  it('names replay without a model', () => {
+    expect(aiBadgeLabel({ llm_provider: 'replay', llm_model: null })).toBe('AI: replay')
+  })
+})
+
+describe('aiBadgeTone', () => {
+  it('keeps the warning colour for live models only', () => {
+    expect(aiBadgeTone({ llm_provider: 'mock' })).toBe('info')
+    expect(aiBadgeTone({ llm_provider: 'replay' })).toBe('info')
+    expect(aiBadgeTone({ llm_provider: 'anthropic' })).toBe('warn')
+    expect(aiBadgeTone({ llm_provider: 'openai_compatible' })).toBe('warn')
   })
 })

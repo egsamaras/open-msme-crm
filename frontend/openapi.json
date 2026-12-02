@@ -985,6 +985,17 @@
             "title": "Environment",
             "type": "string"
           },
+          "llm_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Model"
+          },
           "llm_provider": {
             "title": "Llm Provider",
             "type": "string"
@@ -993,6 +1004,7 @@
         "required": [
           "environment",
           "llm_provider",
+          "llm_model",
           "dev_persona_switch",
           "default_currency",
           "agents"
@@ -3024,7 +3036,7 @@
         "type": "object"
       },
       "LlmUsage": {
-        "description": "From the runs' `llm` trace events (failed calls included).",
+        "description": "From the runs' `llm` trace events (failed calls included). Each attempt is one call: a\nrepair call (`LLM_REPAIR_ATTEMPTS`) counts as a call of its own, and its tokens count too.\nA replayed call (provider `replay`, `LLM_PROVIDER=replay`) called no model and adds no\ncall, tokens, time or cost.",
         "properties": {
           "avg_ms_per_call": {
             "anyOf": [
@@ -5951,7 +5963,7 @@
     },
     "/api/info": {
       "get": {
-        "description": "Public (the sign-in page reads it), so the pause notices carry no names of staff, and the\nadmins' free-text reasons only go to signed-in users: a reason may name a customer or a\ncolleague. Signed out, each pause is its scope, title and time, and `blocked` says only what\nis paused.",
+        "description": "Public (the sign-in page reads it), so the pause notices carry no names of staff, and the\nadmins' free-text reasons only go to signed-in users: a reason may name a customer or a\ncolleague. Signed out, each pause is its scope, title and time, and `blocked` says only what\nis paused; the model name goes to signed-in users only, and never as a local path.",
         "operationId": "info",
         "responses": {
           "200": {

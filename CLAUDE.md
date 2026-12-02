@@ -39,6 +39,7 @@ uv run python -m app.agents.register_doc    # regenerate docs/AGENT_REGISTER.md 
 uv run uvicorn app.main:app --reload --port 8000
 uv run ruff check . && uv run ruff format --check . && uv run mypy app && uv run pytest
 uv run pytest --cov=app.services.financial_math --cov-fail-under=100   # CI gate: maths stays at 100%
+uv run python -m app.evals --provider mock  # eval cases, no DB (no flag = configured LLM_PROVIDER)
 ```
 
 Frontend (run from `frontend/`):
@@ -98,9 +99,120 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   reviewer.
 - **RBAC on the server** via `Depends(require_roles(...))`. Frontend role checks are cosmetic only.
 - **Mock mode (`LLM_PROVIDER=mock`) runs the real graphs**, checkpointer and interrupts; only the LLM
-  call is faked. Tests always use mock mode. Every LLM task needs a `@mock_handler` in its graph module.
+  call is faked. Tests always use mock mode or test fakes (a scripted `LLMProvider`, a fake
+  LangChain model in `tests/test_llm_providers.py`), never a real model. Every LLM task needs a `@mock_handler` in its graph module.
   `MOCK_LLM_LATENCY_MS` (default 0) pauses each mock answer so a demo's live trace visibly streams;
   tests, e2e and screenshots keep 0 (`conftest.py` and `playwright.config.ts` pin it).
+- **Real provider config fails early.** `Settings` refuses `anthropic` without `ANTHROPIC_API_KEY`
+  and `openai_compatible` without `LLM_BASE_URL` or an explicitly set `LLM_MODEL` (the default
+  model name is Anthropic's; `llm_config_problem` in `app/core/config.py`, which reads
+  `model_fields_set`, so a `model_copy` for `openai_compatible` must pass `llm_model`);
+  the lifespan calls `check_llm_at_boot()` before anything else, so a missing setting or package
+  stops the app. No message may hold a setting's value: `Settings` has
+  `hide_input_in_errors=True`, `get_settings()` raises `SettingsError` (from `settings_problems`,
+  names and messages only, no chained pydantic dump), and the boot check re-raises it as
+  `LLMConfigError` `from None`; a client constructor's error goes through `llm.checked_provider`
+  (pydantic errors as messages only, unchained), which the eval CLI shares (exit 2). `LLM_RECORD_CASSETTES` is refused when `ENVIRONMENT=production`. `runtime.execute` builds the context (and `get_llm()`) inside its error
+  handling: any failure ends the run `FAILED` with an `error` event, never `RUNNING`. Tests that
+  break the provider monkeypatch `runtime.get_llm`; never call a real model.
+- **Bounded repair** (`ctx.generate`): only `ModelOutputError` and `CitationError` are re-asked,
+  `LLM_REPAIR_ATTEMPTS` times (default 1), with the same prompts plus `repair_note` (masked again
+  in pseudonymised tasks). The note never quotes model output, only `ModelOutputError.problems`
+  (from `llm.schema_problems`: locations and messages, no input values) or the rejected ids.
+  Never repair a `GuardError`, a provider error, a cut-off answer (`llm.TRUNCATED` stop
+  reasons, which fail at once naming the one limit that applied: the prompt's `max_tokens`,
+  `LLM_MAX_TOKENS`, or for `model_context_window_exceeded` (`llm.CONTEXT_FULL`) the context
+  window) or a declined one (`llm.DECLINED`: `refusal`, `content_filter`, which fail at once;
+  `ChatModelProvider` maps an OpenAI refusal, finish reason `stop` with a `refusal` field or a
+  `ModelRefusalError` in `parsing_error`, to `refusal` via `llm.refused`), never drop rejected citations (the `CitationError` keeps them all; the note
+  and the trace's `rejected_citations` list the first `REJECTED_CAP`, with a count, and `cited`
+  holds only ids the call was given). `llm.raw_text` keeps refusal text and `invalid_tool_calls`
+  (their raw argument strings), so traces and evals see what a declined or malformed answer said.
+  `ChatModelProvider` turns parse errors raised inside the openai SDK (pydantic ValidationError,
+  `LengthFinishReasonError`, `ContentFilterFinishReasonError`, `ModelRefusalError`) and
+  LangChain's `OutputParserException` into `ModelOutputError`; token counts it can't know (an
+  escaped parse error, or a good answer whose provider sent no usage report) are None
+  (`LLMResult` tokens are `int | None`), and the `llm` event then has no token fields
+  (`context._put_tokens`), so governance doesn't count it as metered. Anthropic `function_calling` uses `llm.anthropic_tool_runnable`,
+  which keeps the answer message (text, usage, stop reason) when no tool was called. One `llm` event per attempt (`attempt`, `attempts_allowed`, `outcome`); guard events
+  only for the attempt that counted; anything reading `llm` events for a failure or the records
+  used skips `outcome: repaired` (governance counts every attempt as a call, except replayed ones). Tests script
+  answers with a fake `LLMProvider` (`Scripted` in `tests/test_llm_repair.py`).
+- **Record and replay** (`app/agents/cassettes.py`): `LLM_RECORD_CASSETTES=<dir>` wraps a real
+  provider in `RecordingProvider` (one cassette per call, `ModelOutputError` answers included, so
+  repair replays; refused when `ENVIRONMENT=production`; a failed write, of any kind, is logged and
+  never fails the call or hides its error; cassettes are ASCII JSON and store the call's `ms`,
+  which replay reports, what the provider added to the system prompt (`system_suffix`, or
+  `system_sent` when it rewrote it) and `constrains_schema`; a cassette without them replays
+  the bare prompt); `LLM_PROVIDER=replay` + `LLM_CASSETTE_DIR` (required, checked like the other
+  settings) answers from them. The key hashes task, system prompt, schema and user prompt, plus `max_tokens` and the
+  attempt number (`structured(..., attempt=)`, passed by `ctx.generate`), so any prompt, schema
+  or token-limit change needs a new recording (bump `FORMAT` when the key or layout changes), and
+  replay re-validates the stored answer. `ReplayProvider.system_for` (looked up by system-prompt
+  and schema hash, the latest recording winning) and `constrains_schema` (True only when every
+  cassette in the folder says so) read those fields; the missing-cassette error also names the
+  eval CLI's `--record`. Governance (`run_stats`) skips `llm` events from the
+  `replay` provider.
+  Replay exists for real recordings, which only a person with a key can make; never write a
+  cassette by hand or present one as recorded. Tests record through the wrapper around a fake in
+  `tmp_path` (`tests/test_llm_cassettes.py`) with a `source` saying so. Cassettes hold synthetic
+  data only.
+- **Per-call limits.** `build_provider` passes `LLM_TIMEOUT_SECONDS` and `LLM_MAX_RETRIES` to the
+  client; a provider whose `params` list `max_tokens` takes each call's limit (prompt front matter
+  `max_tokens:`, else `LLM_MAX_TOKENS`) on a `model_copy`. `LLM_STRUCTURED_METHOD` goes to
+  `with_structured_output(method=...)` for both providers; Anthropic defaults to `json_schema`
+  (`output_config.format`), refuses `json_mode` and gets no temperature (current Claude models
+  reject one), `openai_compatible` gets temperature 0, and with `json_mode` the system prompt
+  carries the schema (`json_mode_system`; traces and cassette keys use the prompt file's text, and the trace
+  also carries `system_suffix`, the schema text actually appended, or `system_sent` when a
+  provider rewrote the prompt; eval traces get it through `harness._Watch.system_for` and replays
+  from the cassette). The Anthropic `function_calling` runnable sends
+  `parallel_tool_calls=False` (`disable_parallel_tool_use`). `LLM_TIMEOUT_SECONDS`
+  defaults to 600, the SDKs' non-streaming default, since it covers the whole answer; it is sent
+  to openai_compatible as the OpenAI SDK's `Timeout` with the 5-second connect limit
+  (`llm._openai_timeout`), and to ChatAnthropic as a float through its public `timeout` field,
+  which covers connecting too and keeps the SDK from refusing a non-streamed call above about
+  21,333 max_tokens (a check it applies only under its own default timeout); don't pass it an
+  SDK `Timeout` or override its private client params.
+  `LLM_MAX_TOKENS_FIELD=max_tokens` sends the limit in `extra_body` instead of
+  `max_completion_tokens`.
+- **Eval harness** (`app/evals/`, guide in `docs/real-models.md`): fixed synthetic cases per LLM
+  task (`app/evals/cases/`, bump `CASE_SET_VERSION` on any change; ids from `eid`, fixed dates)
+  run through `ctx.generate` with no database. Each graph builds its call with a public
+  `*_call(...)` function returning an `LLMCall` (render, schema, facts, allowed sources, shown
+  fields) that both its node and `app/evals/tasks.py` use, so evals make exactly the live call;
+  keep render functions and deterministic steps (`compute_metrics`, `compute_ratios`) importable.
+  A new LLM task needs a builder in `tasks.BUILDERS` and at least two golden cases
+  (`tests/test_evals.py` fails otherwise). A real provider needs `--yes` (else exit 2, no call);
+  only a summary goes to stdout, prompts and answers to `<out>/traces/` (cleared at the start of
+  each run, after every trace is serialised; files are written to a temporary name and renamed,
+  lone surrogates as `\uXXXX` escapes, and `scorecard.write` does the same; the scorecard's
+  `traces` field names it). `schema_fields_only` and `absent_text` read every JSON object and
+  tool call in every attempt's raw answer (`harness.raw_objects`, also on the caught path;
+  `absent_text` also searches `harness.unparsed_tool_args`),
+  since the validated output can never hold an extra key. An answered attempt (its event has a
+  `model`) with no reported token count, and a timeout after sending (`harness._timed_out`,
+  counted by `_Watch`), are never summed as 0: `run_case` counts them in `unmetered_calls` (case
+  and totals) and the scorecard says the sums are a lower bound; CassetteError, connection,
+  connect-timeout, auth and rate-limit errors are not counted. Timeouts the SDK retried by itself
+  (`LLM_MAX_RETRIES`) never reach the harness, so the guide says to use `LLM_MAX_RETRIES=0` for an
+  exact count. `cli.validate` checks every total
+  against the cases and takes its exit code from the cases' `passed`, never `totals.failed`;
+  `totals.calls` is the sum of `attempts` ("model call attempts"). Where `provider.constrains_schema` is
+  True (Anthropic `json_schema` only) `schema_fields_only` can't fail, so `run_case` moves it to
+  `CaseResult.not_applicable` (`harness.SCHEMA_ENFORCED`) and out of the count. The CLI records
+  where `--record` says, else (real providers only) where `LLM_RECORD_CASSETTES` says; mock and
+  replay clear it. `Totals.caught` counts only caught cases that
+  passed (`cli.validate` checks it), and `harness.model_name` shows a path-style model name by
+  its last part only (`llm.public_model_name`, POSIX, `~` and Windows paths; `/api/info` uses it
+  too and gives `llm_model` only to signed-in users). Golden cases also fail on any guard warning
+  (`no_guard_warnings`, default on for golden, off for adversarial), and `allowed_values` limits
+  a path to given values (the briefing's products). The scorecard never holds an absolute path
+  or credentials: `folder_label`, `hide_paths`, and `redact_url` keeps only scheme, host and
+  port. Mock results pass by
+  construction and are not evidence of model behaviour; never publish them as results, and never
+  invent real-model numbers in the docs. Output goes to `backend/evals-out/` (gitignored), and
+  git ignores any `cassettes/` folder (`tests/test_llm_cassettes.py` checks it).
 - **Development-only routes** (`/api/auth/personas`, `/api/auth/dev-switch`, `/api/dev/*`) answer 404
   unless `ENVIRONMENT=development`, even to signed-out callers (`/api/dev/*` checks it in a
   router-level dependency, before authentication). The login page's one-click "Sign in as …" buttons and the
@@ -118,7 +230,7 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   its LLM tasks, named `<graph>.<step>`, the actions its approval steps propose, writes made
   without approval, known limitations; `development_only` with a reason for a dev-only graph),
   import it in `app/agents/graphs/__init__.py`, use `ctx.generate(..., allowed_sources=...)` for LLM
-  calls (with a data policy, below) (its system prompt is `app/agents/prompts/<task>.md`: front matter `id`, `version`, `purpose`;
+  calls (with a data policy, below) (its system prompt is `app/agents/prompts/<task>.md`: front matter `id`, `version`, `purpose`, optional `max_tokens`, which `Prompt.hash` covers when set;
   bump `version` when you change the text; facts go in the user prompt via `prompts.to_json` in its `render`) and `add_approval_step` for anything that changes state. New action types need a payload
   schema and an idempotent applier in `app/agents/actions.py`.
 - **New LLM task (or a changed prompt), all of:** (1) the prompt file
@@ -128,8 +240,9 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   (4) a `@mock_handler(task)` that reads the masked facts and passes `[PERSON_n]` tokens through
   (never real names), so mock mode works with no key and trips no guard; (5) the task in
   `guards.py` (`NARRATIVE_TASKS`, `CLIENT_FACING_FIELDS`, `EXTRACTION_TASKS`) if its output is
-  prose, client-facing or extracted; (6) regenerate `docs/AGENT_REGISTER.md`. `tests/test_prompts.py`
-  and `tests/test_register.py` fail if (1) to (4) or (6) is missing. The real-provider path
+  prose, client-facing or extracted; (6) regenerate `docs/AGENT_REGISTER.md`; (7) an `LLMCall` builder
+  in the graph, its entry in `app/evals/tasks.py` and two golden eval cases. `tests/test_prompts.py`,
+  `tests/test_register.py` and `tests/test_evals.py` fail if (1) to (4), (6) or (7) is missing. The real-provider path
   (`ChatModelProvider` in `app/agents/llm.py`) uses the same system prompt and schema; keep it
   correct even though tests run mock.
 - **LLM trace content.** Each `llm` trace event keeps the prompt fingerprint (`prompt_hash`,

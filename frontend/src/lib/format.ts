@@ -136,3 +136,17 @@ export function formatDuration(seconds: number | null | undefined): string {
   if (Number((seconds / 3600).toFixed(1)) < 24) return `${(seconds / 3600).toFixed(1)} h`
   return `${(seconds / 86_400).toFixed(1)} d`
 }
+
+/** The header badge text for the configured LLM: "AI: mock mode", or the provider and model. */
+export function aiBadgeLabel(info: { llm_provider: string; llm_model?: string | null }): string {
+  if (info.llm_provider === 'mock') return 'AI: mock mode'
+  return info.llm_model ? `AI: ${info.llm_provider} · ${info.llm_model}` : `AI: ${info.llm_provider}`
+}
+
+/** Providers that call no model: mock answers from rules, replay answers from recorded cassettes. */
+const NO_LIVE_MODEL = new Set(['mock', 'replay'])
+
+/** The badge colour: amber only when a live model answers. */
+export function aiBadgeTone(info: { llm_provider: string }): 'info' | 'warn' {
+  return NO_LIVE_MODEL.has(info.llm_provider) ? 'info' : 'warn'
+}

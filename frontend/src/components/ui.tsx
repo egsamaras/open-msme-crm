@@ -2,7 +2,7 @@ import { AlertTriangle, Inbox, Loader2 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
-type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info'
+export type Tone = 'neutral' | 'good' | 'warn' | 'bad' | 'info'
 
 const TONES: Record<Tone, string> = {
   neutral: 'bg-slate-100 text-slate-700 ring-slate-200',
@@ -12,12 +12,24 @@ const TONES: Record<Tone, string> = {
   info: 'bg-brand-50 text-brand-700 ring-brand-100',
 }
 
-export function Badge({ tone = 'neutral', children }: { tone?: Tone; children: ReactNode }) {
+export function Badge({
+  tone = 'neutral',
+  className,
+  title,
+  children,
+}: {
+  tone?: Tone
+  className?: string
+  title?: string
+  children: ReactNode
+}) {
   return (
     <span
+      title={title}
       className={cn(
         'inline-flex items-center gap-1 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset',
         TONES[tone],
+        className,
       )}
     >
       {children}
