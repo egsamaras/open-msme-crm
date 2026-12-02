@@ -1,6 +1,7 @@
 """Phase 4, graph 3: early-warning rules, the portfolio scan, per-company reviews, Risk radar."""
 
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -32,11 +33,12 @@ from app.models.enums import (
     DocumentType,
     EwsStatus,
     EwsTrigger,
+    PeriodType,
     Product,
     Severity,
     VerificationStatus,
 )
-from app.services import audit
+from app.services import audit, covenants
 from app.services import ews_rules as rules
 from tests.conftest import assert_guards_passed, login
 
@@ -75,6 +77,7 @@ def _inputs(**kw: Any) -> rules.CompanyInputs:
         facilities=kw.get("facilities", []),
         utilization=kw.get("utilization", {}),
         documents=kw.get("documents", []),
+        limit_changes=kw.get("limit_changes", {}),
     )
 
 
@@ -150,6 +153,45 @@ def test_utilization_needs_every_weekly_point_above_the_line_for_30_days() -> No
     assert rules.utilization_spikes(hit, S) == []
 
 
+def test_each_point_is_measured_against_the_limit_in_force_when_it_was_recorded() -> None:
+    renewed = date(2026, 6, 1)
+    changes = [(date(2026, 1, 1), D(500)), (renewed, D(1000))]
+    assert rules.limit_on(D(720), changes, date(2025, 12, 31)) == D(500)
+    assert rules.limit_on(D(720), changes, date(2026, 1, 1)) == D(1000)  # the new limit that day
+    assert rules.limit_on(D(720), changes, date(2026, 5, 31)) == D(1000)
+    assert rules.limit_on(D(720), changes, renewed) == D(720)
+    assert rules.limit_on(D(720), [], date(2020, 1, 1)) == D(720)
+
+
+def test_a_renewal_to_a_lower_limit_doesnt_replay_old_drawings_against_it() -> None:
+    """A line at 70% of a 1,000,000 limit for six months is renewed at 720,000, just above the
+    drawn amount: 97% of the new limit, but only from the booking day, so no spike."""
+    fac = SimpleNamespace(
+        id=uuid.uuid4(), product=Product.WORKING_CAPITAL, sanctioned_limit=D(720000)
+    )
+    weeks = [TODAY - timedelta(weeks=w) for w in range(26, 0, -1)]
+    history = [SimpleNamespace(as_of=d, utilized_amount=D(700000)) for d in weeks]
+    booked = [*history, SimpleNamespace(as_of=TODAY, utilized_amount=D(700000))]
+    renewal = {fac.id: [(TODAY, D(1000000))]}
+    inp = _inputs(facilities=[fac], utilization={fac.id: booked}, limit_changes=renewal)
+    assert rules.utilization_spikes(inp, S) == []
+    # Without the limit history, every old point would read 97.2% of the new limit.
+    replayed = _inputs(facilities=[fac], utilization={fac.id: booked})
+    [found] = rules.utilization_spikes(replayed, S)
+    assert found.severity == Severity.HIGH and found.metrics["days_above"] >= 175
+    # A run that really stays above the line under the new limit fires from the booking day.
+    later = [
+        *booked,
+        *(
+            SimpleNamespace(as_of=TODAY + timedelta(weeks=w), utilized_amount=D(700000))
+            for w in range(1, 6)
+        ),
+    ]
+    inp = _inputs(facilities=[fac], utilization={fac.id: later}, limit_changes=renewal)
+    [found] = rules.utilization_spikes(inp, S)
+    assert found.metrics["days_above"] == 35
+
+
 def test_doc_expiry_bounced_cheques_and_covenants() -> None:
     doc = _doc(LICENCE, 5)
     [exp] = rules.doc_expiries(_inputs(documents=[doc]), S, TODAY)
@@ -161,20 +203,33 @@ def test_doc_expiry_bounced_cheques_and_covenants() -> None:
     found = rules.bounced_cheques(_inputs(snapshots=[_snap("1", bounced=1)]), S)
     assert found is not None and found.severity == Severity.MEDIUM
 
-    # DSCR = 50 / (10 + 40) = 1.0, below a 1.25 covenant.
+    # Quarter to 30 Sep: DSCR = 150 / (30 + 120) = 1.0, below a 1.25 covenant.
     fac = SimpleNamespace(
         id=uuid.uuid4(),
         product=Product.TERM_LOAN,
+        start_date=date(2026, 1, 15),
         covenants=[{"metric": "DSCR", "operator": ">=", "threshold": "1.25"}],
     )
-    [breach] = rules.covenant_breaches(
-        _inputs(snapshots=[_snap("1", ebitda="50")], facilities=[fac]), S
-    )
+
+    def quarter(ebitda: str) -> list[Any]:
+        months = []
+        for m in (7, 8, 9):
+            snap = _snap("1", ebitda=ebitda)
+            snap.period_end = date(2026, m, 28)
+            snap.period_type = PeriodType.MONTHLY
+            months.append(snap)
+        return months
+
+    def breaches(ebitda: str) -> list[rules.Finding]:
+        inp = _inputs(snapshots=quarter(ebitda), facilities=[fac])
+        inp.covenant_tests = covenants.due_tests(cast(Any, fac), inp.snapshots, [], TODAY)
+        return rules.covenant_breaches(inp, S)
+
+    [breach] = breaches("50")
     assert breach.metrics["actual"] == "1.0000" and breach.trigger == EwsTrigger.COVENANT_BREACH
-    assert (
-        rules.covenant_breaches(_inputs(snapshots=[_snap("1", ebitda="80")], facilities=[fac]), S)
-        == []
-    )
+    assert breach.metrics["period"] == "2026-09-30" and breach.severity == Severity.HIGH
+    assert breach.source_record_ids[0] == fac.id
+    assert breaches("80") == []
 
 
 # Only the document in force can expire, as on the Accounts list: for each type, the verified
@@ -313,7 +368,10 @@ async def test_scan_flags_exactly_the_planted_anomalies(scan: dict[str, Any]) ->
     result = scan["result"]
     flagged = {r["company_id"] for r in result["reviews"]}
     assert flagged == {str(DUNES), str(FALCON), str(OASIS), str(PEARL)}
-    assert result["new_signals"] == result["signals_found"] == 4
+    # Two on Pearl Bay: its licence and its term loan's DSCR covenant breached at the latest
+    # quarter-end (one review). Dunes' cash flow, Oasis' cheques, and two on Falcon: its
+    # utilisation and its property valued 20 months ago (VALUATION_STALE, in Falcon's review).
+    assert result["new_signals"] == result["signals_found"] == 6
     assert result["raised_to_high"] == 0
     assert all(r["raised_signal_ids"] == [] for r in result["reviews"])
 
@@ -322,8 +380,12 @@ async def test_each_company_gets_its_own_paused_review(
     client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
 ) -> None:
     await login(client, "rm@demo.local")
-    children = (await client.get(f"/api/agent-runs?parent_run_id={scan['id']}")).json()
+    every = (await client.get(f"/api/agent-runs?parent_run_id={scan['id']}")).json()
+    # Four reviews, plus Pearl Bay's watchlist proposal (its breached covenant test).
+    children = [c for c in every if c["agent_name"] == "ews_review"]
     assert len(children) == 4
+    watch = [c for c in every if c["agent_name"] == "proposal"]
+    assert [c["company_id"] for c in watch] == [str(PEARL)]
     assert {c["status"] for c in children} == {"AWAITING_APPROVAL"}
     assert {c["parent_run_id"] for c in children} == {scan["id"]}
     routes = set()
@@ -364,7 +426,7 @@ async def test_severity_decides_the_action(client: AsyncClient, scan: dict[str, 
         DUNES: "ESCALATE_EWS",  # HIGH: balance down 38%
         OASIS: "ESCALATE_EWS",  # HIGH: three bounced cheques
         FALCON: "SEND_EMAIL",  # MEDIUM: utilisation
-        PEARL: "SEND_EMAIL",  # MEDIUM: licence expiring in 18 days
+        PEARL: "ESCALATE_EWS",  # HIGH: covenant breached (and a licence expiring in 18 days)
     }
     email = await _approval_for(client, FALCON)
     assert email["proposed_payload"]["to_address"].endswith("@falcon-steel.example")
@@ -379,7 +441,7 @@ async def test_scanning_again_creates_nothing_new(
     r = await client.post("/api/agents/ews-scan")
     again = await _run(client, r.json()["id"])
     assert again["status"] == "COMPLETED"
-    assert again["result"]["signals_found"] == 4 and again["result"]["new_signals"] == 0
+    assert again["result"]["signals_found"] == 6 and again["result"]["new_signals"] == 0
     assert again["result"]["reviews"] == []
     assert await session.scalar(select(func.count()).select_from(EarlyWarningSignal)) == before
 
@@ -402,7 +464,7 @@ async def test_cron_and_admin_scans_cover_the_bank_and_an_rms_scan_only_theirs(
     for run_id in (str(cron.id), admin):
         run = await _run(client, run_id)
         assert run["status"] == "COMPLETED" and _companies_scanned(run) == 15
-        assert run["result"]["signals_found"] == 4 and run["result"]["new_signals"] == 0
+        assert run["result"]["signals_found"] == 6 and run["result"]["new_signals"] == 0
     # A scan belongs to whoever started it, so no RM can open the cron scan.
     await login(client, "rm@demo.local")
     assert (await client.get(f"/api/agent-runs/{cron.id}")).status_code == 404
@@ -479,6 +541,11 @@ async def _scan(client: AsyncClient) -> dict[str, Any]:
     }
 
 
+def _expiry(scanned: dict[str, Any], company: uuid.UUID) -> bool:
+    """Whether the scan found an expiry on `company` (Pearl Bay also has a covenant breach)."""
+    return "DOC_EXPIRY" in scanned["findings"].get(str(company), [])
+
+
 async def _stored_alerts(session: AsyncSession, company: uuid.UUID) -> list[dict[str, Any]]:
     """The company's expiry alerts as stored, oldest first."""
     rows = await session.execute(
@@ -524,13 +591,13 @@ async def test_the_scan_follows_the_licence_in_force_without_a_second_alert(
         await login(client, "credit@demo.local")
         # The old licence is still the one in force: its open alert is refreshed, not repeated.
         scanned = await _scan(client)
-        assert scanned["findings"][str(PEARL)] == ["DOC_EXPIRY"] and scanned["new_signals"] == 0
+        assert _expiry(scanned, PEARL) and scanned["new_signals"] == 0
         assert await _stored_alerts(session, PEARL) == [alert]
 
         renewal.verification_status = VerificationStatus.VERIFIED
         await session.commit()
         scanned = await _scan(client)
-        assert str(PEARL) not in scanned["findings"] and scanned["new_signals"] == 0
+        assert not _expiry(scanned, PEARL) and scanned["new_signals"] == 0
         # The alert already open waits for someone to resolve it with a note, like any other. It
         # says which licence is in force now; its day count, severity and status stay as they were.
         marked = {**alert, "metrics": {**alert["metrics"], "in_force": _mark(renewal)}}
@@ -541,7 +608,7 @@ async def test_the_scan_follows_the_licence_in_force_without_a_second_alert(
         renewal.verification_status = VerificationStatus.REJECTED
         await session.commit()
         scanned = await _scan(client)
-        assert scanned["findings"][str(PEARL)] == ["DOC_EXPIRY"] and scanned["new_signals"] == 0
+        assert _expiry(scanned, PEARL) and scanned["new_signals"] == 0
         assert await _stored_alerts(session, PEARL) == [alert]
         assert scanned["marked_not_in_force"] == 0
     finally:
@@ -633,7 +700,7 @@ async def test_the_mark_goes_once_the_document_is_back_in_force_even_if_not_due(
         renewal.verification_status = VerificationStatus.REJECTED
         await session.commit()
         scanned = await _scan(client)
-        assert str(PEARL) not in scanned["findings"] and scanned["marked_not_in_force"] == 0
+        assert not _expiry(scanned, PEARL) and scanned["marked_not_in_force"] == 0
         assert await _stored_alerts(session, PEARL) == [alert]
     finally:
         await session.delete(renewal)
@@ -750,7 +817,7 @@ async def test_a_certificate_alert_is_marked_with_the_certificate_or_nulls(
         # No licence in force either: nothing alerts, and both alerts hold nulls.
         await set_state(PEARL_LICENCE, VerificationStatus.REJECTED)
         scanned = await _scan(client)
-        assert str(PEARL) not in scanned["findings"] and scanned["marked_not_in_force"] == 2
+        assert not _expiry(scanned, PEARL) and scanned["marked_not_in_force"] == 2
         assert (await stored())["metrics"]["in_force"] == nulls
         [licence_now] = [a for a in await _stored_alerts(session, PEARL) if a["id"] != planted.id]
         assert licence_now == {
@@ -767,7 +834,12 @@ async def test_a_certificate_alert_is_marked_with_the_certificate_or_nulls(
 
 
 # An open alert that a later scan raises to HIGH or CRITICAL reaches a credit officer once, like a
-# new one would. Pearl Bay's licence alert is MEDIUM at 18 days; at 7 days left it is HIGH.
+# new one would. Pearl Bay's licence alert was escalated with its covenant breach in the module's
+# scan, so these tests give Nakheel Dates (Layla's, nothing planted) a licence alert of its own:
+# MEDIUM at 18 days (outreach only); at 7 days left it is HIGH.
+
+QUIET = sid("company", "nakheel-dates")
+QUIET_LICENCE = sid("doc", "nakheel-dates", "licence")
 
 
 async def _set_expiry(session: AsyncSession, doc_id: uuid.UUID, days: int) -> None:
@@ -803,29 +875,56 @@ async def _drop_reviews(session: AsyncSession, reviews: list[dict[str, Any]]) ->
     await session.commit()
 
 
+@pytest.fixture
+async def quiet(
+    client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
+) -> AsyncIterator[None]:
+    """Nakheel's licence expires in 18 days: a scan raises a MEDIUM alert whose review proposes
+    outreach only. Afterwards the alert, its reviews and the licence date are put back."""
+    licence = await session.get(Document, QUIET_LICENCE)
+    assert licence is not None and licence.expiry_date is not None
+    days = (licence.expiry_date - utcnow().date()).days
+    await _set_expiry(session, QUIET_LICENCE, 18)
+    await login(client, "rm@demo.local")
+    scanned = await _scan(client)
+    assert scanned["new_signals"] == 1 and _expiry(scanned, QUIET)
+    [review] = scanned["reviews"]
+    item = await _approval_for(client, QUIET)
+    assert item["action_type"] == "SEND_EMAIL" and review["company_id"] == str(QUIET)
+    try:
+        yield
+    finally:
+        await _drop_reviews(session, scanned["reviews"])
+        await session.execute(
+            delete(EarlyWarningSignal).where(EarlyWarningSignal.company_id == QUIET)
+        )
+        await _set_expiry(session, QUIET_LICENCE, days)
+        await session.commit()
+
+
 @pytest.mark.parametrize("decision", ["APPROVE", "REJECT"])
 async def test_an_alert_raised_to_high_is_escalated_once(
-    client: AsyncClient, session: AsyncSession, scan: dict[str, Any], decision: str
+    client: AsyncClient, session: AsyncSession, quiet: None, decision: str
 ) -> None:
-    [alert] = await _stored_alerts(session, PEARL)
-    licence = await session.get(Document, PEARL_LICENCE)
+    [alert] = await _stored_alerts(session, QUIET)
+    licence = await session.get(Document, QUIET_LICENCE)
     assert licence is not None and licence.expiry_date is not None
     days = (licence.expiry_date - utcnow().date()).days
     reviews: list[dict[str, Any]] = []
     try:
         await login(client, "rm@demo.local")
-        await _set_expiry(session, PEARL_LICENCE, 7)
+        await _set_expiry(session, QUIET_LICENCE, 7)
         scanned = await _scan(client)
         reviews += scanned["reviews"]
         assert (scanned["new_signals"], scanned["raised_to_high"]) == (0, 1)
         assert (scanned["result"]["new_signals"], scanned["result"]["raised_to_high"]) == (0, 1)
         [review] = scanned["reviews"]
         ids = [str(alert["id"])]
-        assert review["company_id"] == str(PEARL)
+        assert review["company_id"] == str(QUIET)
         assert review["signal_ids"] == review["raised_signal_ids"] == ids
         [item] = await _escalations_of(session, alert["id"])
         assert item.status.value == "PENDING" and item.proposed_payload["signal_ids"] == ids
-        [stored] = await _stored_alerts(session, PEARL)
+        [stored] = await _stored_alerts(session, QUIET)
         assert (stored["severity"], stored["metrics"]["days_left"]) == (Severity.HIGH, 7)
 
         # Already HIGH: the next scan refreshes it and starts nothing.
@@ -837,16 +936,17 @@ async def test_an_alert_raised_to_high_is_escalated_once(
         r = await client.post(f"/api/approvals/{item.id}/resolve", json=body)
         assert r.status_code == 200, r.text
         # Even open again, back at MEDIUM and then raised once more, it isn't escalated twice.
+        # (A refresh never lowers an open HIGH alert, so it is set back to MEDIUM here.)
         await session.execute(
             update(EarlyWarningSignal)
             .where(EarlyWarningSignal.id == alert["id"])
-            .values(status=EwsStatus.OPEN)
+            .values(status=EwsStatus.OPEN, severity=Severity.MEDIUM)
         )
-        await _set_expiry(session, PEARL_LICENCE, 10)
+        await _set_expiry(session, QUIET_LICENCE, 10)
         assert (await _scan(client))["raised_to_high"] == 0
-        [stored] = await _stored_alerts(session, PEARL)
+        [stored] = await _stored_alerts(session, QUIET)
         assert stored["severity"] == Severity.MEDIUM
-        await _set_expiry(session, PEARL_LICENCE, 7)
+        await _set_expiry(session, QUIET_LICENCE, 7)
         scanned = await _scan(client)
         reviews += scanned["reviews"]
         assert scanned["raised_to_high"] == 0 and scanned["reviews"] == []
@@ -854,19 +954,19 @@ async def test_an_alert_raised_to_high_is_escalated_once(
         assert [i.id for i in await _escalations_of(session, alert["id"])] == [item.id]
     finally:
         await _drop_reviews(session, reviews)
-        await _set_expiry(session, PEARL_LICENCE, days)
+        await _set_expiry(session, QUIET_LICENCE, days)
         await _put_back(session, alert)
         await session.commit()
 
 
 @pytest.mark.parametrize("held", ["investigating", "marked"])
 async def test_an_investigated_alert_is_not_escalated_but_an_open_one_is(
-    client: AsyncClient, session: AsyncSession, scan: dict[str, Any], held: str
+    client: AsyncClient, session: AsyncSession, quiet: None, held: str
 ) -> None:
     """One under investigation is already with credit. An open one, now due within 7 days, gets the
     escalation it never had, whether or not it carried the mark: the mark plays no part."""
-    [alert] = await _stored_alerts(session, PEARL)
-    licence = await session.get(Document, PEARL_LICENCE)
+    [alert] = await _stored_alerts(session, QUIET)
+    licence = await session.get(Document, QUIET_LICENCE)
     assert licence is not None and licence.expiry_date is not None
     days = (licence.expiry_date - utcnow().date()).days
     if held == "investigating":
@@ -877,12 +977,12 @@ async def test_an_investigated_alert_is_not_escalated_but_an_open_one_is(
     await session.execute(
         update(EarlyWarningSignal).where(EarlyWarningSignal.id == alert["id"]).values(**values)
     )
-    await _set_expiry(session, PEARL_LICENCE, 7)
+    await _set_expiry(session, QUIET_LICENCE, 7)
     scanned: dict[str, Any] = {"reviews": []}
     try:
         await login(client, "rm@demo.local")
         scanned = await _scan(client)
-        [stored] = await _stored_alerts(session, PEARL)
+        [stored] = await _stored_alerts(session, QUIET)
         assert stored["severity"] == Severity.HIGH and "in_force" not in stored["metrics"]
         if held == "investigating":
             assert scanned["raised_to_high"] == 0 and scanned["reviews"] == []
@@ -892,21 +992,21 @@ async def test_an_investigated_alert_is_not_escalated_but_an_open_one_is(
             assert len(await _escalations_of(session, alert["id"])) == 1
     finally:
         await _drop_reviews(session, scanned["reviews"])
-        await _set_expiry(session, PEARL_LICENCE, days)
+        await _set_expiry(session, QUIET_LICENCE, days)
         await _put_back(session, alert)
         await session.commit()
 
 
 async def test_a_high_alert_whose_review_failed_is_escalated_on_the_next_scan(
-    client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
+    client: AsyncClient, session: AsyncSession, quiet: None
 ) -> None:
     """Already HIGH, open and unmarked, but no escalation was ever proposed (as if its review had
     failed, or it rose to HIGH before refreshes could escalate): the next scan escalates it once."""
-    [alert] = await _stored_alerts(session, PEARL)
-    licence = await session.get(Document, PEARL_LICENCE)
+    [alert] = await _stored_alerts(session, QUIET)
+    licence = await session.get(Document, QUIET_LICENCE)
     assert licence is not None and licence.expiry_date is not None
     days = (licence.expiry_date - utcnow().date()).days
-    await _set_expiry(session, PEARL_LICENCE, 7)
+    await _set_expiry(session, QUIET_LICENCE, 7)
     await session.execute(
         update(EarlyWarningSignal)
         .where(EarlyWarningSignal.id == alert["id"])
@@ -931,26 +1031,26 @@ async def test_a_high_alert_whose_review_failed_is_escalated_on_the_next_scan(
         assert [i.id for i in await _escalations_of(session, alert["id"])] == [item.id]
     finally:
         await _drop_reviews(session, reviews)
-        await _set_expiry(session, PEARL_LICENCE, days)
+        await _set_expiry(session, QUIET_LICENCE, days)
         await _put_back(session, alert)
         await session.commit()
 
 
 async def test_new_and_raised_signals_of_a_company_share_one_review(
-    client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
+    client: AsyncClient, session: AsyncSession, quiet: None
 ) -> None:
     """The CR certificate now expires in 20 days (a new MEDIUM alert) while the licence alert rises
     to HIGH: one review, one escalation covering both."""
-    certificate_id = sid("doc", "pearl-bay", "cr")
-    [alert] = await _stored_alerts(session, PEARL)
-    licence = await session.get(Document, PEARL_LICENCE)
+    certificate_id = sid("doc", "nakheel-dates", "cr")
+    [alert] = await _stored_alerts(session, QUIET)
+    licence = await session.get(Document, QUIET_LICENCE)
     certificate = await session.get(Document, certificate_id)
     assert licence is not None and licence.expiry_date is not None
     assert certificate is not None and certificate.expiry_date is not None
     today = utcnow().date()
     licence_days = (licence.expiry_date - today).days
     certificate_days = (certificate.expiry_date - today).days
-    await _set_expiry(session, PEARL_LICENCE, 7)
+    await _set_expiry(session, QUIET_LICENCE, 7)
     await _set_expiry(session, certificate_id, 20)
     scanned: dict[str, Any] = {"reviews": []}
     try:
@@ -959,7 +1059,7 @@ async def test_new_and_raised_signals_of_a_company_share_one_review(
         assert (scanned["new_signals"], scanned["raised_to_high"]) == (1, 1)
         assert (scanned["result"]["new_signals"], scanned["result"]["raised_to_high"]) == (1, 1)
         [review] = scanned["reviews"]
-        [_, new] = await _stored_alerts(session, PEARL)
+        [_, new] = await _stored_alerts(session, QUIET)
         ids = [str(new["id"]), str(alert["id"])]
         assert review["signal_ids"] == ids and review["raised_signal_ids"] == ids[1:]
         [item] = await _escalations_of(session, alert["id"])
@@ -973,7 +1073,7 @@ async def test_new_and_raised_signals_of_a_company_share_one_review(
                 )
             )
         await _drop_reviews(session, scanned["reviews"])
-        await _set_expiry(session, PEARL_LICENCE, licence_days)
+        await _set_expiry(session, QUIET_LICENCE, licence_days)
         await _set_expiry(session, certificate_id, certificate_days)
         await _put_back(session, alert)
         await session.commit()
@@ -1015,6 +1115,54 @@ async def test_utilisation_raised_to_high_is_escalated_too(
     finally:
         await _drop_reviews(session, scanned["reviews"])
         latest.utilized_amount = used
+        await _put_back(session, before)
+        await session.commit()
+
+
+async def test_a_refresh_never_lowers_an_open_high_or_critical_alert(
+    client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
+) -> None:
+    """Resolving a HIGH or CRITICAL alert is credit's call. Falcon Steel's property valuation now
+    reads MEDIUM (20 months old): a HIGH alert for it stays HIGH on refresh, so an RM who moved
+    the figure behind it can't then resolve it alone. A lesser alert follows the finding."""
+    alert = await session.scalar(
+        select(EarlyWarningSignal).where(
+            EarlyWarningSignal.company_id == FALCON,
+            EarlyWarningSignal.trigger == EwsTrigger.VALUATION_STALE,
+        )
+    )
+    assert alert is not None and alert.severity == Severity.MEDIUM
+    # The commits below expire the loaded row, so its id is kept as a plain value.
+    alert_id = alert.id
+    before = {"id": alert_id, "status": alert.status, "severity": alert.severity}
+    before["metrics"] = alert.metrics
+    reviews: list[dict[str, Any]] = []
+    try:
+        await login(client, "rm@demo.local")
+        for held in (Severity.HIGH, Severity.CRITICAL):
+            await session.execute(
+                update(EarlyWarningSignal)
+                .where(EarlyWarningSignal.id == alert_id)
+                .values(severity=held, status=EwsStatus.OPEN)
+            )
+            await session.commit()
+            scanned = await _scan(client)
+            reviews += scanned["reviews"]
+            session.expire_all()
+            stored = await session.get(EarlyWarningSignal, alert_id)
+            assert stored is not None and stored.severity == held
+        await session.execute(
+            update(EarlyWarningSignal)
+            .where(EarlyWarningSignal.id == alert_id)
+            .values(severity=Severity.LOW)
+        )
+        await session.commit()
+        reviews += (await _scan(client))["reviews"]
+        session.expire_all()
+        stored = await session.get(EarlyWarningSignal, alert_id)
+        assert stored is not None and stored.severity == Severity.MEDIUM
+    finally:
+        await _drop_reviews(session, reviews)
         await _put_back(session, before)
         await session.commit()
 
@@ -1073,10 +1221,10 @@ async def test_edited_outreach_goes_to_the_outbox_as_simulated(
 
 
 async def test_rejected_outreach_sends_nothing(
-    client: AsyncClient, session: AsyncSession, scan: dict[str, Any]
+    client: AsyncClient, session: AsyncSession, quiet: None
 ) -> None:
     await login(client, "rm@demo.local")
-    item = await _approval_for(client, PEARL)
+    item = await _approval_for(client, QUIET)
     r = await client.post(
         f"/api/approvals/{item['id']}/resolve",
         json={"decision": "REJECT", "note": "Renewal is already filed"},
@@ -1128,6 +1276,17 @@ async def test_risk_radar_lists_by_severity_and_resolves_with_a_note(
     oasis = next(r for r in rows if r["company_id"] == str(OASIS))
     assert oasis["metrics"]["count"] == 3 and oasis["company_name"] == "Oasis Clinics"
 
+    # The account's RM may look into a high alert but not close it: open serious alerts gate the
+    # watchlist's four-eyes decisions.
+    assert oasis["severity"] == "HIGH"
+    await login(client, "rm@demo.local")
+    r = await client.patch(
+        f"/api/ews/{oasis['id']}", json={"status": "RESOLVED", "note": "Cheques cleared"}
+    )
+    assert r.status_code == 403 and "credit officer" in r.json()["detail"]
+    r = await client.patch(f"/api/ews/{oasis['id']}", json={"status": "INVESTIGATING"})
+    assert r.status_code == 200 and r.json()["status"] == "INVESTIGATING"
+    await login(client, "credit@demo.local")
     r = await client.patch(f"/api/ews/{oasis['id']}", json={"status": "RESOLVED"})
     assert r.status_code == 422
     r = await client.patch(

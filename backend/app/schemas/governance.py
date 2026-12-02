@@ -24,9 +24,21 @@ class DecisionStats(BaseModel):
     proposed: int = Field(description="Approval items created")
     approved: int = Field(description="Approved as proposed")
     edited: int = Field(description="Edited, then approved")
-    rejected: int
+    rejected: int = Field(description="Rejected by a reviewer")
     pending: int
     decided: int = Field(description="approved + edited + rejected")
+    closed_without_decision: int = Field(
+        default=0,
+        description="Closed by the system because the run that proposed them stopped before it "
+        "could wait for a decision (a crash or restart). No person decided them, so they are not "
+        "rejections: they stay out of decided, the rates and the decision times",
+    )
+    approved_not_applied: int = Field(
+        default=0,
+        description="Approved by a reviewer, but the run failed before the change was made, so "
+        "nothing was applied (the card says to ask again). Counted apart: they stay out of "
+        "approved, edited, decided, the rates and the decision times",
+    )
     approval_rate_pct: Decimal | None = Field(description="approved / decided; null if none")
     edit_rate_pct: Decimal | None = Field(description="edited / decided")
     rejection_rate_pct: Decimal | None = Field(description="rejected / decided")
@@ -39,6 +51,11 @@ class DecisionStats(BaseModel):
 
 class ActionStats(DecisionStats):
     action_type: ActionType
+    human_initiated: bool = Field(
+        default=False,
+        description="A person asks for this action and an agent only drafts the rationale, so "
+        "its approved-as-drafted rate says nothing about an agent's judgement",
+    )
 
 
 class FailureKinds(BaseModel):

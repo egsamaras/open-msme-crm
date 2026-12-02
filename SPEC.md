@@ -17,9 +17,9 @@ Three roles, enforced on the server:
 
 | Role | Does |
 |---|---|
-| `RM` | Manages accounts, pipeline, outreach; starts agent runs; approves outreach and task proposals. |
-| `CREDIT_OFFICER` | Reviews financial health and credit memos; resolves early-warning alerts. |
-| `COMPLIANCE` | Reviews KYB/UBO discrepancies and compliance flags; reads the audit trail. |
+| `RM` | Manages accounts, pipeline, outreach and the collateral register; starts agent runs; approves outreach and task proposals; asks for KYB flag clearance, covenant waivers and watchlist changes on their accounts. |
+| `CREDIT_OFFICER` | Reviews financial health and credit memos; resolves early-warning alerts; records credit decisions and books facilities; approves covenant waivers and watchlist changes. |
+| `COMPLIANCE` | Reviews KYB/UBO discrepancies and compliance flags; screens owners and resolves screening matches; reads the audit trail. |
 | `ADMIN` | Everything, for demos and setup. |
 
 ---
@@ -58,14 +58,33 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
 - **Company** (MSME account) — legal name, trading name, commercial registration (`cr_number`,
   unique), country (ISO 3166 alpha-2), industry (ISIC section), tier (`MICRO`, `SMALL`, `MEDIUM`),
   annual turnover, currency, internal risk rating (1–10), `kyb_status` (`VERIFIED`,
-  `PENDING_RENEWAL`, `FLAGGED`), next KYB review date, assigned RM.
+  `PENDING_RENEWAL`, `FLAGGED`), next KYB review date, assigned RM, `next_credit_review` (the
+  annual credit review date), and the credit watch: `watch_status` (`STANDARD`, `WATCH`,
+  `REMEDIAL`; changed only by an approved `PLACE_ON_WATCHLIST` or `REMOVE_FROM_WATCHLIST`),
+  `watch_since`, `watch_review_date`, `watch_plan`.
 - **BeneficialOwner** — company, name, nationality, ownership % (`Numeric(5, 2)`), is-UBO flag
-  (computed against `UBO_THRESHOLD_PCT`, default 25), PEP status, sanctions status.
+  (computed against `UBO_THRESHOLD_PCT`, default 25), PEP status, sanctions status (`CLEAR`,
+  `PENDING`, `HIT`; they follow from the owner's screening results).
+- **ScreeningResult** — company, owner, list (`SANCTIONS`, `PEP`), list entry id and name, score,
+  matched fields, status (`POSSIBLE_MATCH`, `CONFIRMED_HIT`, `FALSE_POSITIVE`), screened at,
+  resolved by/at, the approval that resolved it. Unique per owner, list and entry. The list is
+  `app/data/screening_list.json`, invented for the demo (every entry `fictional: true`).
 - **Contact** — company, name, title, email, phone, primary flag.
 - **Facility** — company, product (`WORKING_CAPITAL`, `TERM_LOAN`, `TRADE_FINANCE_LC`,
   `LETTER_OF_GUARANTEE`, `POS_MERCHANT`, `FX_LINE`, `CASH_MANAGEMENT`, `MURABAHA`, `IJARA`),
   `is_islamic`, sanctioned limit, current utilised amount, profit/interest rate, start and maturity
-  dates, covenants (JSONB list of `{metric, operator, threshold}`).
+  dates, covenants (JSONB list of `{metric, operator, threshold, frequency}`; `frequency` is
+  `QUARTERLY` or `ANNUAL`, and a covenant without one is tested quarterly).
+- **CovenantTest** — facility, covenant key, test date, metric, operator, threshold, value,
+  status (`PASSED`, `BREACHED`, `WAIVED`, `NOT_TESTABLE`), the waiver that covers it, tested at.
+  One row per facility, covenant and test date (the id is derived from them).
+- **CovenantWaiver** — facility, covenant key, `valid_from`, `valid_until`, the approval that
+  granted it, who approved it, note. It covers that covenant's breached tests dated inside the
+  window.
+- **Collateral** — company, optional facility, type (`REAL_ESTATE`, `CASH_MARGIN`,
+  `ASSIGNMENT_OF_RECEIVABLES`, `PERSONAL_GUARANTEE`, `CORPORATE_GUARANTEE`,
+  `POST_DATED_CHEQUES`), description, market value and currency (the company's), valuation date,
+  valuer, charge registered, guarantor name, status (`ACTIVE`, `RELEASED`).
 - **FacilityUtilization** — facility, `as_of` date, utilised amount. Weekly history, so time-based
   rules ("above 90% for 30+ days") can be computed.
 - **FinancialSnapshot** — company, period end, period type (`MONTHLY`, `ANNUAL`), and **raw inputs
@@ -74,9 +93,17 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
   **No stored ratios.** DSCR, leverage and current ratio are always computed by
   `financial_math.py` from these inputs.
 - **Deal** — company, product, stage (`LEAD`, `QUALIFICATION`, `DOC_COLLECTION`,
-  `CREDIT_UNDERWRITING`, `APPROVAL`, `DISBURSED`, `LOST`), requested amount, probability %, expected
+  `CREDIT_UNDERWRITING`, `APPROVAL`, `DISBURSED`, `LOST`), requested amount (fixed from `APPROVAL`
+  on, since the approved memo appraised it; a change is refused with 409), probability %, expected
   close date, owner RM, assigned credit officer, draft CAM (JSONB, nullable; set when a credit
-  officer approves the memo).
+  officer approves the memo), `renews_facility_id` (a renewal deal; a partial unique index allows
+  one open renewal deal per facility).
+- **CreditDecision** — one per deal: outcome (`APPROVED`, `APPROVED_WITH_CONDITIONS`,
+  `DECLINED`), approved amount, tenor in months and rate (required unless declined), covenants
+  (`{metric, operator, threshold, frequency}`), note, decided by/at, and the facility booked from
+  it (null until booked). A person's form, never an agent's proposal (section 9).
+- **DecisionCondition** — a condition precedent on a decision: text, status (`OPEN`, `MET`), met
+  by/at and a note. Every one must be met before booking.
 - **Document** — company, optional deal, type (`TRADE_LICENSE`, `CR_CERTIFICATE`,
   `FINANCIAL_STATEMENT`, `BANK_STATEMENT`, `TAX_RETURN`, `UBO_DECLARATION`), file name, expiry date,
   verification status (`PENDING`, `VERIFIED`, `REJECTED`), extracted fields (JSONB).
@@ -85,11 +112,13 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
 - **Task** — company, optional deal, assignee, title, due date, status (`OPEN`, `DONE`), source
   (`MANUAL`, `AGENT`).
 - **EarlyWarningSignal** — company, trigger (`CASHFLOW_DROP`, `UTILIZATION_SPIKE`, `DOC_EXPIRY`,
-  `BOUNCED_CHEQUES`, `COVENANT_BREACH`), severity (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), status
+  `BOUNCED_CHEQUES`, `COVENANT_BREACH`, `VALUATION_STALE`), severity (`LOW`, `MEDIUM`, `HIGH`, `CRITICAL`), status
   (`OPEN`, `INVESTIGATING`, `RESOLVED`), the metric values that fired it (JSONB), AI root-cause
   summary, resolution note, detected at, resolved by/at.
 - **AgentRun** — `thread_id` (the LangGraph thread), optional `parent_run_id`, agent name,
-  triggered by, company/deal, status (`RUNNING`, `AWAITING_APPROVAL`, `COMPLETED`, `FAILED`,
+  triggered by, company/deal, `subject_key` (what a `proposal` run is about, such as
+  `kyb_flag:<company id>`; a partial unique index allows one `RUNNING` or `AWAITING_APPROVAL` run
+  per agent and subject), status (`RUNNING`, `AWAITING_APPROVAL`, `COMPLETED`, `FAILED`,
   `REJECTED`), `trace` (JSONB: ordered node events, tool inputs/outputs, cited record ids (`cited`: only the
   ids the call was given, with `cited_count` for all it cited; ids it was not given in
   `rejected_citations`, capped at 20, with `rejected_citations_count`), latency,
@@ -100,7 +129,9 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
   `attempts_allowed` and `outcome`), `result` (JSONB: what the graph produced, such as a briefing or a draft memo, saved
   whenever the run pauses or ends), timestamps.
 - **ApprovalItem** — agent run, `thread_id`, `idempotency_key` (**unique**), action type
-  (`SEND_EMAIL`, `CREATE_TASK`, `ESCALATE_EWS`, `SUBMIT_CAM`, `FLAG_KYB`, `UPDATE_KYB_RECORD`),
+  (`SEND_EMAIL`, `CREATE_TASK`, `ESCALATE_EWS`, `SUBMIT_CAM`, `FLAG_KYB`, `UPDATE_KYB_RECORD`,
+  `CLEAR_KYB_FLAG`, `RESOLVE_SCREENING_HIT`, `REQUEST_COVENANT_WAIVER`, `PLACE_ON_WATCHLIST`,
+  `REMOVE_FROM_WATCHLIST`),
   proposed payload, edited payload, status (`PENDING`, `APPROVED`, `EDITED_AND_APPROVED`,
   `REJECTED`), `initiator_id`, `reviewer_id`, review note, resolved at.
 - **OutboxMessage** — approved outbound messages. Status `SIMULATED` only: this project never sends
@@ -122,7 +153,8 @@ The checkpointer's tables live in a separate Postgres schema, `langgraph`, creat
 
 ## 4. Agent layer
 
-Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run survives restarts.
+Five LangGraph workflows (plus a development-only demo agent), checkpointed with
+`AsyncPostgresSaver` so a paused run survives restarts.
 
 ### 4.1 Guardrails (all agents)
 
@@ -136,11 +168,64 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
      present.
    Resume happens only through `POST /api/approvals/{id}/resolve`, which calls the graph with
    `Command(resume={"decision": ..., "payload": ...})`.
-2. **Four-eyes.** For `SUBMIT_CAM`, `ESCALATE_EWS`, `FLAG_KYB` and `UPDATE_KYB_RECORD`, the reviewer
-   must not be the initiator, and must hold the right role (`CREDIT_OFFICER` for credit and EWS,
-   `COMPLIANCE` for KYB). The server enforces this, and a test proves it.
-3. **Deterministic numbers.** Ratios, utilisation, balance changes, covenant tests and thresholds
-   come only from pure, unit-tested functions in `app/services/financial_math.py`. The LLM narrates
+   - **A person's request.** A person never writes an `ApprovalItem`. To ask for a change
+     (clear a KYB flag, resolve a screening match, waive a covenant test, put an account on or
+     take it off the watchlist, a renewal or annual-review task) they start a run of graph 5,
+     `proposal`, through a route under `/api/.../proposal(s)`. Deterministic code loads the
+     evidence and sets the outcome; the model writes only a rationale; the change goes through the
+     same three nodes. The requester started the run, so they are its initiator and four-eyes
+     (rule 2) stops them approving it. `ApprovalOut.origin` says `PERSON`, `SYSTEM` (a scheduled
+     check through the proposal graph: the scan's watchlist proposals and the renewals job's task
+     proposals) or `AGENT`, and the card says who asked.
+   - **One live request per subject.** Each `proposal` run has a `subject_key`
+     (`app/services/proposals.py` builds them); a second request while one is `RUNNING` or
+     `AWAITING_APPROVAL` answers 409.
+   - **Approve-time checks.** Some items can go stale while they wait (the flag was cleared another
+     way, the account was flagged again for a new reason since a clearance was asked, a new KYB flag
+     is waiting for a decision, the match resolved, the test no longer breached, the waiver's end
+     date passed, a high alert is open again, the account's watch level moved since a watchlist
+     entry or exit was proposed (even if it has since moved back), a watchlist entry's review
+     date passed while it waited or, unedited, is more than a year ahead, an owner has a confirmed
+     screening hit (a `CLEAR_KYB_FLAG` is refused at approve time, not only by its applier),
+     a waiver's test was superseded by a later testable test, another waiver of that covenant
+     is already in force, or the covenant is no longer in force after a renewal, none of
+     the reasons the scan found for a watchlist entry is still there, a watchlist review
+     was recorded since the scan proposed a `WATCH`-to-`REMEDIAL` escalation,
+     an `UPDATE_KYB_RECORD` would remove an owner with a confirmed screening hit or an open match,
+     an `ESCALATE_EWS` whose alerts were all resolved since (a covenant waiver approved, say;
+     its applier skips too and applies nothing, and an applied escalation lists under
+     `signals_investigating` only the alerts still unresolved),
+     a renewal or review task's facility was renewed or its annual review recorded, the run that
+     proposed the item is no longer `AWAITING_APPROVAL`). `app/services/preconditions.py` works
+     this out: `ApprovalOut.approve_blocker` disables **Approve** with the reason, and the resolve route
+     answers 409. A passed review date is the one the reviewer can fix on the card: approving with
+     an edited date skips that check and the edit is validated instead (after today and within a
+     year, else 422; a
+     watchlist level edited to the one the account already has is also 422). Rejecting always works.
+     Appliers check again and skip on a race; the `CLEAR_KYB_FLAG` applier also re-checks that no
+     owner has a confirmed hit.
+   - **Orphaned runs.** A run left `RUNNING` by a process that stopped mid-run would hold its
+     subject for ever. A `RUNNING` run untouched for 30 minutes (`runtime.STALE_RUN_AFTER`) is
+     marked `FAILED` with an error trace event: for its subject when a proposal for that subject
+     starts, and for every subject when the app starts, every 5 minutes while it runs and at the
+     start of each cron job (the scan, the renewals job). A run that fails closes any approval item
+     it left `PENDING` as `REJECTED`, with no reviewer and a note saying why
+     (`runtime.close_orphaned_items`), since approving it would apply nothing. Until it is
+     marked, the account page, the review-due list and the scan treat such a run as gone, so
+     it does not hold its subject.
+2. **Four-eyes.** For `SUBMIT_CAM`, `ESCALATE_EWS`, `FLAG_KYB`, `UPDATE_KYB_RECORD`,
+   `CLEAR_KYB_FLAG`, `RESOLVE_SCREENING_HIT`, `REQUEST_COVENANT_WAIVER`, `PLACE_ON_WATCHLIST` and
+   `REMOVE_FROM_WATCHLIST`, the reviewer must not be the initiator, and must hold the right role
+   (`CREDIT_OFFICER` for credit, EWS, covenant waivers and the watchlist; `COMPLIANCE` for KYB and
+   screening; an admin may stand in for either). The server enforces this, and a test proves it.
+   Who may ask for each action (`PROPOSER_ROLES` in `app/models/enums.py`): clearing a KYB flag,
+   the account's RM, compliance or an admin; resolving a screening match, compliance or an admin;
+   a covenant waiver, a watchlist change or a renewal or annual-review task, the account's RM, a
+   credit officer or an admin. An RM may ask only on an account they hold. A `CREATE_TASK` stays
+   routine (the account's RM or an admin approves, no four-eyes).
+3. **Deterministic numbers.** Ratios, utilisation, balance changes, covenant tests, collateral
+   coverage and LTV, currency conversion and shares, and thresholds come only from pure,
+   unit-tested functions in `app/services/financial_math.py`. The LLM narrates
    numbers it is given and never computes them. **Enforced in code:** the `number_grounding` guard
    (`app/agents/guards.py`) checks every figure in narrative prose (memo sections, EWS root cause
    and outreach, briefing) against the facts the model was given, allowing for formatting
@@ -294,7 +379,7 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
       of what they could see then.
     - **Work follows the account.** When an account changes hands, its new RM takes over the
       previous RM's open work. The account's RM can edit all its deals, whoever is recorded as
-      their owner. They can also update, and see in their task list, its tasks with no assignee,
+      their owner (the requested amount only before `APPROVAL`). They can also update, and see in their task list, its tasks with no assignee,
       or whose assignee was an RM who no longer has the account. A task held by a credit officer,
       compliance officer or admin stays theirs, even if they are deactivated: only they or an
       admin can update it.
@@ -309,6 +394,13 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
       the two. A verified renewal moves it; pending or rejected uploads and other documents don't
       count. The briefing's expiry gaps, the `DOC_EXPIRY` early-warning rule (4.2) and the deal
       checklist (5) look at the same documents.
+    - **Screening stays with compliance.** Screening results and list entries are for
+      compliance, credit and admin; an RM gets 403. RMs never see screening `proposal` runs
+      (subject keys starting `screening:`), even on their own accounts: not in runs, approvals,
+      open proposals or the stream. Owner statuses (`PENDING`, `HIT`) show to every role. The deal
+      drawer names the owners who block credit only to credit, compliance and admin; an RM sees a
+      count.
+    - **Portfolio.** `GET /api/portfolio` sums only the accounts the user can see.
     - **In code.** Who may see an account is decided in `app/services/access.py`.
 11. **Agent register.** Every registered graph carries a model card
     (`@register_graph(name, card=AgentCard(...))`, `app/agents/cards.py`) declaring its title,
@@ -334,7 +426,7 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
     route answers with 503 and its reason; the cron scan prints the reason to stderr and exits
     with status 1, as it does when a started scan ends FAILED. A graph that starts child runs is
     blocked while any of them is paused, so the portfolio scan does not start while the
-    early-warning review is paused, and it never half-runs: a pause that lands after a scan
+    early-warning review or the proposal drafter (its watchlist proposals) is paused, and it never half-runs: a pause that lands after a scan
     started but before its first write (`create_ews_records`, which checks again) fails it before
     any signal is written; once that check has passed, the scan is a run under way, so it writes
     its signals and starts a review for every company it flagged (`fan_out` creates those child
@@ -367,7 +459,7 @@ Four LangGraph workflows, checkpointed with `AsyncPostgresSaver` so a paused run
     Approvals fall in the window by when they were proposed, runs by when they started. The same
     diff is served on each decided card as `ApprovalOut.edits` (`[{path, before, after}]`).
 
-### 4.2 The four graphs
+### 4.2 The five graphs
 
 **Graph 1 — Pre-meeting briefing and next-best-product** (read-only, no interrupt)
 `POST /api/agents/briefing/{company_id}` starts it (any role); progress streams from
@@ -411,7 +503,19 @@ When `mark_verified` verifies a trade licence or CR certificate on an account wh
 is `PENDING_RENEWAL`, and both types now have a document in force (4.1) that expires more than
 `EWS_DOC_EXPIRY_DAYS` (default 30) days from today, the status goes back to `VERIFIED`, with a
 `company.kyb_status` audit event naming the document and the old and new status. `FLAGGED` is never
-cleared this way (the demo has no action that clears a flag).
+cleared this way: only an approved `CLEAR_KYB_FLAG` (graph 5) clears it.
+
+**Owner screening** (`app/services/screening.py`, no model). Each beneficial owner is screened
+against a fictional sanctions and PEP list: names are normalised (case, accents, punctuation, the
+particles al, el, bin, bint and ibn, a few transliteration variants), their words sorted and
+compared with `difflib`, keeping the best score over the entry's name and aliases; a nationality
+on record that differs from the entry's takes 15 points off (owners added by a KYB register
+update have no nationality on record, so they take no penalty). A score at or above `SCREENING_MATCH_SCORE`
+(default 85) is a `POSSIBLE_MATCH`. Each owner's PEP and sanctions status follow from their
+results: `HIT` if one is a confirmed hit on that list, `PENDING` if one is still possible, else
+`CLEAR`. Screening runs for each owner an approved `UPDATE_KYB_RECORD` adds (the reviewer is the
+actor) and on demand (`POST /api/accounts/{id}/screening`, compliance or admin); every run is
+audited (`screening.run`). Demo-grade matching, not a screening product.
 
 **Graph 3 — Early-warning portfolio scan**
 `POST /api/agents/ews-scan` (button) and a CLI entry point for cron
@@ -460,9 +564,43 @@ Rules (all thresholds in settings):
   metrics stay as they were, and the Risk radar says the document is no longer in force instead of
   giving its stale day count. If the cited document comes back into force, the next scan removes
   the mark. Marking starts no review and isn't audited.
-- any facility covenant failing on the latest snapshot → `COVENANT_BREACH` (`HIGH`)
+- covenants are tested on calendar dates (`app/services/covenants.py`): each quarter-end
+  (`QUARTERLY`) or 31 December (`ANNUAL`) after the facility started, over the period's monthly
+  snapshots summed into one (3 or 12 months); a missing month or an undefined ratio leaves the
+  test `NOT_TESTABLE`. A covenant booked or changed by a credit decision carries `effective_from`
+  (the booking day) and is tested only on full periods that start on or after it, so new terms
+  are never tested against months run under the old ones; seeded covenants have none. The scan records every due test (`covenant_tests`). The latest testable
+  test of a covenant that is `BREACHED` → `COVENANT_BREACH` (`HIGH`), citing the facility and the
+  test, so there is one alert per test period; a breached test inside an approved waiver's window
+  is `WAIVED` and raises none
+- an active real-estate or receivables item valued more than `COLLATERAL_VALUATION_MAX_MONTHS`
+  (default 12) ago, or never → `VALUATION_STALE` (`HIGH` past twice the limit, else `MEDIUM`),
+  citing the item. Revaluing or releasing it doesn't resolve an open alert; the next scan stops
+  finding it and a person resolves it
+
+**Watchlist proposals** (`app/services/watchlist.py`, no model). An account has a reason to be on
+the watchlist when a covenant's latest testable test is breached and not waived, or a `HIGH` or
+`CRITICAL` alert has been open at least `WATCHLIST_PERSIST_DAYS` (default 30). A `STANDARD` account
+with reasons is proposed for `REMEDIAL` if any reason is `CRITICAL`, else `WATCH`; a `WATCH`
+account past its review date with reasons is proposed for `REMEDIAL` (a review recorded on time
+keeps the date ahead, so a reviewed `WATCH` account is not escalated). The scan skips an account and
+level proposed in the last `WATCHLIST_REPROPOSE_DAYS` (default 30) or still waiting. `fan_out`
+starts one `proposal` child run (graph 5, `PLACE_ON_WATCHLIST`) per candidate, after the reviews,
+with a fixed plan text and a review date `WATCHLIST_REVIEW_DAYS` (default 30) out; the person who
+started the scan is its initiator. The result counts them as `watchlist_proposals`, and the cron
+summary counts them apart from the reviews.
+
+- `POST /api/accounts/{id}/watchlist-review` (credit officer or admin) records a watchlist review
+  held: the next review date moves to the date given (after today, at most 366 days ahead) and the
+  plan may be reworded; the level is unchanged (changing it goes through an approval). 409 when
+  the account is `STANDARD`. Audited as `company.watch_review` (level, before and after, note).
+  The review closes the account's open `Watchlist review:` task and opens one for the RM due on
+  the new date.
+
 The Risk radar (`GET /api/ews`, `PATCH /api/ews/{id}`) lists signals by severity and lets RMs and
-credit officers mark them investigating or resolved (resolving needs a note).
+credit officers mark them investigating. Resolving needs a note; a LOW or MEDIUM signal may be
+resolved by either, but a HIGH or CRITICAL one only by a credit officer or admin (403 for an RM),
+because open serious alerts gate the four-eyes watchlist decisions.
 
 **Graph 4 — Credit appraisal memo (CAM) drafting**
 `POST /api/agents/cam/{deal_id}` (RMs), only for deals in `CREDIT_UNDERWRITING` and only one memo
@@ -478,6 +616,87 @@ risks and mitigants, preliminary risk grade — all cited) → `propose_cam_subm
 it and may edit the prose and grade, never the computed ratios or assumptions. Approving moves the
 deal to `APPROVAL`, stores the memo on the deal, makes the reviewer its credit officer and gives
 them a credit-decision task; if the deal moved while the memo waited, it's left where it is.
+
+The gather step also reads the account's active collateral (without guarantor names or
+descriptions) and its watch status. Security coverage, tangible coverage (no guarantees or
+cheques), pro-forma coverage and LTV (`app/services/collateral.py`; exposure is sanctioned limits;
+haircuts from an illustrative table; LTV sets real estate against the limits it secures, or
+against the whole exposure when any real-estate item is tied to no facility) join the locked
+ratios; the grade does not use them. A memo for a renewal deal figures it on a replacement
+basis: the renewed facility's drawn balance is already in the figures, so only the step from
+that balance to the renewed limit is added to debt and debt service (a lower limit counts as a
+paydown and takes no service off), and pro-forma coverage takes the old limit out first.
+
+**Screening gate.** While an owner at or above the UBO threshold is `PENDING` or `HIT` on either
+list, a `SUBMIT_CAM` can't be approved (409, with the reason on the card, never naming the owner)
+and its applier skips; a memo can still be drafted. A deal reaches `APPROVAL` only through
+`SUBMIT_CAM`.
+
+**Graph 5 — Proposal drafter** (`proposal`)
+Started by a person's request (4.1, rule 1) or by the scan's `fan_out` (watchlist).
+`record_request` → `gather_evidence` (deterministic: reloads the record, re-checks the request and
+sets the outcome; a request that no longer makes sense ends `COMPLETED` with the reason and
+proposes nothing) → `draft_rationale` (LLM, `proposal.rationale`: a summary and points for the
+reviewer; names in the note are masked) → `propose_<action>` → `await_<action>` → `apply_<action>`.
+The reviewer may edit only what the table says; the request, its note and the evidence are locked.
+
+| Action | Route | Outcome set by code | Reviewer may edit | Applying |
+|---|---|---|---|---|
+| `CLEAR_KYB_FLAG` | `POST /api/accounts/{id}/proposals/clear-kyb-flag` | `VERIFIED` when both the trade licence and the CR certificate have a document in force expiring more than `EWS_DOC_EXPIRY_DAYS` ahead, else `PENDING_RENEWAL` (worked out again when applied). Refused while an owner has a confirmed hit. | rationale | sets the status; skips if no longer flagged |
+| `RESOLVE_SCREENING_HIT` | `POST /api/screening-results/{id}/proposal` | true match or false positive, as asked | rationale | true match: confirmed hit, owner `HIT`, account `FLAGGED`, a follow-up task for the reviewer; false positive: cleared (`screening.resolved`) |
+| `REQUEST_COVENANT_WAIVER` | `POST /api/covenant-tests/{id}/waiver-proposal` | the breached test (only the covenant's latest testable test can be waived) and the requester's end date (at most `COVENANT_WAIVER_MAX_DAYS`, default 180, ahead) | end date (only earlier), rationale | writes the waiver, marks the window's breached tests `WAIVED` and resolves their open alerts and any still open on the covenant's earlier tests, audited |
+| `PLACE_ON_WATCHLIST` | `POST /api/accounts/{id}/proposals/watchlist`, or the scan | level, plan and review date (the scan's are fixed) | level, plan, review date (after today, at most a year ahead), rationale | sets the watch fields, an RM review task due on the review date; a level change closes the open review task first (`company.watch_status`) |
+| `REMOVE_FROM_WATCHLIST` | `POST /api/accounts/{id}/proposals/watchlist-exit` | back to `STANDARD`; refused while a `HIGH` or `CRITICAL` alert is open or a breached test is unwaived (checked on asking, approving and applying) | rationale | clears the watch fields and closes the open review task (`company.watch_status`) |
+| `CREATE_TASK` | `POST /api/facilities/{id}/proposals/renewal-task`, `POST /api/accounts/{id}/proposals/review-task`, or the renewals job | title, due date (14 days before, never in the past) and assignee (the account's RM) | title, due date, assignee | the task (as any `CREATE_TASK`) |
+
+Subject keys: `kyb_flag:{company}`, `screening:{result}`, `waiver:{facility}:{covenant}`,
+`watch:{company}:{level}`, `watch_exit:{company}`, `renewal:{facility}:{maturity}`,
+`review:{company}:{date}`. A renewal or review task is asked for once per item ever.
+
+**Credit decision, booking and renewals** (people's forms, not agents; section 9). Each is
+audited and needs no approval item.
+- **Decision.** On a deal in `APPROVAL`, a credit officer or admin who neither owns nor opened
+  the deal nor started its credit memo draft (the opener is the actor of its first `deal.create`
+  audit event, so an admin who starts a renewal deal can't decide it; the drafters are whoever
+  started a `cam_draft` run on the deal, `credit.memo_drafters`, so an admin who drafted the memo
+  can't decide it either) records one decision (`POST /api/deals/{id}/decision`, `deal.decision`): `DECLINED` (no terms;
+  the deal moves to `LOST`), `APPROVED` or `APPROVED_WITH_CONDITIONS` (amount, tenor, rate; at least
+  one condition for the latter; covenants with `financial_math`'s metrics and operators and a
+  frequency). A deal leaves `APPROVAL` by hand for `LOST` only once a decision is recorded, and
+  never for `DISBURSED`. Recording the decision, booking the facility or moving the deal to `LOST`
+  marks `DONE` the open "Credit decision" task that approving its credit memo gave the reviewing
+  credit officer (found through the approval item the draft memo names).
+- **Conditions.** The account's RM, a credit officer or an admin marks each condition met with a
+  note (`PATCH /api/deals/{id}/conditions/{cid}`, `deal.condition_met`).
+- **Booking** (`POST /api/deals/{id}/book`, credit officer or admin) is blocked until the decision
+  is an approval not yet booked, every condition is met, the screening gate is clear, KYB is not
+  flagged and the document checklist is complete. It creates the facility from the decision (its id
+  derived from it, so a second booking adds none) with the decided limit, rate and covenants,
+  maturity at today plus the tenor and a first utilisation point; moves the deal to `DISBURSED`; and
+  brings `next_credit_review` forward to today plus `CREDIT_REVIEW_INTERVAL_MONTHS` (default 12)
+  if that is sooner (`facility.created`, `deal.booked`, `deal.update`). The facility then reaches
+  the covenant tests, the memo context and the briefing. There is no core-banking call.
+- **Reviews and renewals due** (`app/services/renewals.py`, `GET /api/renewals`): facilities
+  maturing within `RENEWAL_WINDOW_DAYS` (default 90) and annual reviews within
+  `CREDIT_REVIEW_WINDOW_DAYS` (default 60), overdue included, soonest first, on the accounts the
+  user can see. Nothing renews by itself. People ask for a preparation task (graph 5), start a
+  renewal deal (`POST /api/facilities/{id}/renewal-deal`, the account's RM or an admin; a deal in
+  `QUALIFICATION`, same product, the current limit as the amount; one open per facility), or record
+  the annual review done (`POST /api/accounts/{id}/credit-review`, credit officer or admin,
+  `company.credit_review`: the next review moves to today plus the interval). Booking a renewal deal
+  updates its facility in place (limit, rate, maturity, covenants; the drawn amount stays, so a
+  first drawdown is refused; the app records no paydown, so a renewal decision whose amount is
+  below the facility's drawn amount is refused when it is recorded, and booking checks again in
+  case the drawn amount grew since; `facility.renewed` with before and after). Covenants the
+  facility carries that the decision leaves out are removed only when the booking request lists
+  their keys (`DSCR>=1.25`) in `drop_covenants`; without that the booking is refused, so a covenant
+  (one in breach, say) is never dropped without someone confirming it. A covenant the decision
+  keeps on another test frequency must be confirmed the same way: booking re-books it from today,
+  so its earlier tests (an open breach included) stop counting. Booking resolves the open
+  `COVENANT_BREACH` alerts on the covenants it removes or re-terms, audited as `renewal booking`.
+  `uv run python -m app.jobs.renewals` asks for a task for every due item nobody has asked for,
+  with no user; a second run starts nothing, and it exits 1 while the proposal drafter is paused.
+  The seed and reset don't run it.
 
 **Common to every graph.** Each starts only through `runtime.create_run`, which refuses a paused
 agent (4.1, rule 12). Each LLM node calls `ctx.generate` with a task named `<graph>.<step>` that
@@ -502,11 +721,28 @@ approval inherits the run's guard warnings and model fingerprint.
    README's five-minute tour with each step's progress (`GET /api/dev/tour`, read from the agent
    runs and decided approvals, across all personas) and a "take me there" button per leg that
    switches to the step's persona and opens its page; it can be hidden (remembered per browser) and
-   renders nothing when the route answers 404.
-2. **Accounts** (`/accounts`, `/accounts/:id`) — searchable list; 360° view with tabs (overview,
-   facilities and utilisation, financials with charts, owners and documents, interactions, EWS
-   history) and a slide-over co-pilot panel for briefings. The open tab is in the address
-   (`?tab=interactions`). The interactions tab also lists the account's simulated emails (the
+   renders nothing when the route answers 404. A **Reviews and renewals due** card (every role,
+   the accounts they can see; 4.2) offers **Propose task**, **Start renewal deal** and **Record
+   annual review** to those who may. The KPIs keep each currency apart; only the Portfolio page
+   (8) adds amounts across currencies.
+2. **Accounts** (`/accounts`, `/accounts/:id`) — searchable list with a Watch column and filter
+   (`?watch=LISTED|WATCH|REMEDIAL`); 360° view with tabs (overview, facilities and utilisation,
+   security, financials with charts, owners and documents, interactions, EWS history) and a
+   slide-over co-pilot panel for briefings. The open tab is in the address
+   (`?tab=interactions`). The header shows the watch level. The overview starts with **Credit
+   watch** (the entry's level, since, review date and plan, a link to a waiting request, and
+   buttons to ask for a change, plus **Record review** for a credit officer or admin to log a
+   review held with the next date and plan; removal is disabled with the reasons while something serious is
+   open) and, when something is due, the reviews and renewals card. Each facility card shows its
+   covenant schedule: frequency, next test date, the last four tests and any waiver in force, with
+   **Request waiver** on a breached test. **Security** lists the collateral with coverage, tangible
+   coverage and LTV as the API returns them (exposure is sanctioned limits), stale-valuation
+   badges, and forms to add, revalue and release an item (the account's RM, credit or admin).
+   **Owners and documents** shows a **KYB flag** banner on a flagged account with **Ask to clear
+   the flag** (or a link to the waiting request), pending or hit badges on owners for every role,
+   and, for compliance, credit and admin, **Owner screening**: the fictional-list notice, the
+   matches, **Run screening** and **Ask for a decision** (compliance and admin). The briefing panel
+   shows the watch level from the account record, not the model. The interactions tab also lists the account's simulated emails (the
    outbox, `GET /api/outbox?company_id=`), newest first, each marked `SIMULATED` and expandable to
    its recipient and body; `#outbox-<id>` opens and scrolls to one.
 3. **Pipeline** (`/deals`) — kanban and table views, deal drawer (its deal in the address,
@@ -517,10 +753,19 @@ approval inherits the run's guard warnings and model fingerprint.
    note the newest pending or rejected upload added after it (`newer_upload`: "Renewal uploaded,
    waiting for its check" or "A newer upload was rejected"). With none in force, and for the other
    types, a row shows the newest upload whatever its status. The credit memo's document facts are
-   these rows.
-4. **Risk radar** (`/risk`) — EWS table by severity, the metric values that fired, resolution.
+   these rows. The drawer's **Credit decision** region (deals in `APPROVAL` or decided) has the
+   decision form for credit officers, the conditions precedent with **Mark met**, the booking
+   blockers and **Book facility** (a renewal deal books in place, without a drawdown field), and a
+   link to the booked facility. An **Owner screening** section lists what blocks credit (names
+   only for credit, compliance and admin). Renewal deals are marked.
+4. **Risk radar** (`/risk`) — EWS table by severity, the metric values that fired, resolution;
+   each alert shows its account's watch level, and **Watchlist accounts only** filters
+   (`?watch_only=true`).
 5. **Approvals and audit** (`/approvals`, `/audit`) — proposed action with edit / approve / reject;
-   a card the user can't decide says why (`review_blocker`). In development it also offers
+   a card the user can't decide says why (`review_blocker`), and one that has gone stale disables
+   **Approve** with the reason (`approve_blocker`). A person's request shows who asked (or the
+   automatic check and who ran it), the locked request (their note, the outcome the rules set,
+   the evidence) and the editable fields of 4.2's graph 5 table. In development it also offers
    "review as <name> (<role>)" for a `suggested_reviewer` (active, can see the account, not the
    initiator, passes four-eyes), which switches persona and brings the same card back into view.
    Each decided card, and a status line after each decision, says in one server-worded sentence what
@@ -539,7 +784,8 @@ approval inherits the run's guard warnings and model fingerprint.
 
 6. **Agent register** (`/agents`, in the navigation for every role) — read-only: one card per
    agent from `GET /api/agents/register` with its purpose, owner, the actions it may propose
-   (approval role, four-eyes), writes made without approval, known limitations and, per LLM task,
+   (approval role, four-eyes, and who may ask for it where a person can), writes made without
+   approval, known limitations and, per LLM task,
    the prompt version and hash, the data sent, pseudonymisation and guards. Development-only
    agents are marked. Admins get a Pause/Resume control per agent and for all agents, each asking
    for a reason. While anything is paused every page shows a banner (which agents, why) and the
@@ -549,7 +795,19 @@ approval inherits the run's guard warnings and model fingerprint.
    for a chosen period: key-figure tiles, a bar chart of decision outcomes per agent, a per-agent
    and a per-action table, the most edited fields and why runs failed. On the Approvals page every
    edited-and-approved card shows **What the reviewer changed**, proposed against approved, field
-   by field, from `ApprovalOut.edits`.
+   by field, from `ApprovalOut.edits`. Actions only a person asks for are labelled "asked for by
+   a person", since their approval rates say nothing about an agent.
+
+8. **Portfolio** (`/portfolio`, in the navigation for every role) — sanctioned limits, drawn
+   amounts and headroom over the accounts the user can see (`GET /api/portfolio`): four tiles,
+   concentration flags (an industry, country or product above `PORTFOLIO_SEGMENT_LIMIT_PCT`,
+   default 25%, or one account above `PORTFOLIO_OBLIGOR_LIMIT_PCT`, default 10%, of sanctioned
+   limits; for attention only, nothing is blocked), the ten largest accounts, and a table per
+   breakdown (industry, country, product, Islamic or conventional, risk band, RM (not for RMs),
+   watch level). This is the only place amounts are summed across currencies: each facility is
+   converted to `DEFAULT_CURRENCY` with the illustrative table in `app/services/fx.py`, and the
+   page says so; a facility in a currency outside it is left out and counted. A
+   `DEFAULT_CURRENCY` outside the table makes the route answer 503.
 
 Every view handles loading, empty and error states.
 
@@ -567,6 +825,31 @@ Every view handles loading, empty and error states.
 - Five planted anomalies, each on a different company: a licence expiring in under 30 days; a 30%+
   balance drop; working capital above 92% for 6 weeks; bounced cheques; a UBO ownership mismatch
   between the UBO declaration document and the database.
+- Banking-depth plants, all on the first RM's accounts except Azure Pack's thin collateral cover
+  (the second RM's), applied after the other rows and drawing no random numbers from the generators
+  the rows above use (`tests/test_seed_stability.py` hashes those rows; a new plant must be listed
+  there):
+  - Marina Cafe is `FLAGGED`, with a rejected re-uploaded licence whose CR number doesn't match.
+  - Oasis Clinics' largest owner (60%) is a possible sanctions match on the fictional list
+    (score 92.31) and `PENDING`, so the screening gate blocks its credit memo approval. Screening
+    every seeded owner finds only that match.
+  - Every company has a next credit review 90 to 360 days out. Sadaf Build's deal is in
+    `APPROVAL` with no decision; Nakheel Dates' disbursed deal has an approved-with-conditions
+    decision linked to its second facility. Both have verified financial statements and a bank
+    statement, so their checklists are complete.
+  - One to three collateral items per company: Falcon Steel's property was valued 20 months ago
+    (`VALUATION_STALE`, `MEDIUM`), Azure Pack (the second RM's) is below 100% coverage, Gulf Spice
+    holds an assignment of receivables and a personal guarantee.
+  - Every covenant is quarterly, with its due tests recorded. Pearl Bay Foods' EBITDA is cut to
+    45%, so its term loan's DSCR covenant breaches the latest quarter-end (`COVENANT_BREACH`,
+    `HIGH`; its review escalates and the scan proposes it for the watchlist).
+  - Nakheel Dates has been on `WATCH` for 120 days, with a plan, a review in 10 days and nothing
+    open, so it can be proposed off the list. Its RM's open review task, due on the review date,
+    has a fixed seed id (`seed.WATCHLIST_REVIEW_TASK`, not `watchlist.review_task_id`, which folds
+    in the date), so a re-seed on a later day moves that task and closes any other open one.
+  - Falcon Steel's second facility matures in 45 days, Dunes Freight's annual review is in 20
+    days and Pearl Bay Foods' is 10 days overdue.
+  - A fresh scan on the first RM's book finds 6 alerts, 4 reviews and 1 watchlist proposal.
 
 ---
 
@@ -592,6 +875,12 @@ Each phase ends with all checks in CLAUDE.md green and a short summary, then sto
   officer edits and approves; KYB check → compliance; briefing → audit chain; error states) run in
   GitHub Actions against a freshly reset database; route-level error and not-found pages;
   `app.db.reset`; README screenshots generated by Playwright.
+- **Banking depth.** The proposal graph for people's requests (clear a KYB flag, resolve a
+  screening match, covenant waivers, the watchlist, renewal and review tasks), owner screening and
+  the screening gate, credit decisions with conditions and booking, the collateral register,
+  covenant testing dates, reviews and renewals due, and the Portfolio page; Playwright flows for
+  the flag, a screening match, a waiver, a watchlist removal, the Portfolio page and a decision
+  through booking.
 
 ---
 
@@ -609,7 +898,11 @@ demos, default 0), `LLM_MODEL`, `LLM_BASE_URL` (required for `openai_compatible`
 only: `max_completion_tokens`, the default, or `max_tokens`), `LLM_STRUCTURED_METHOD`
 (`json_schema`, the default when empty, or `function_calling` for either provider; `json_mode`
 for `openai_compatible` only, with the schema written into the system prompt), `DEFAULT_CURRENCY`, `UBO_THRESHOLD_PCT`,
-`KYB_MAX_VALIDITY_YEARS`, EWS thresholds, `GOVERNANCE_COST_PER_1K_TOKENS` (an illustrative price
+`KYB_MAX_VALIDITY_YEARS`, `SCREENING_MATCH_SCORE` (85), `CREDIT_REVIEW_INTERVAL_MONTHS` (12),
+`RENEWAL_WINDOW_DAYS` (90), `CREDIT_REVIEW_WINDOW_DAYS` (60), `PORTFOLIO_SEGMENT_LIMIT_PCT` (25),
+`PORTFOLIO_OBLIGOR_LIMIT_PCT` (10), EWS thresholds (with `COLLATERAL_VALUATION_MAX_MONTHS` (12)),
+`COVENANT_WAIVER_MAX_DAYS` (180), `WATCHLIST_PERSIST_DAYS`, `WATCHLIST_REVIEW_DAYS` and
+`WATCHLIST_REPROPOSE_DAYS` (30 each), `GOVERNANCE_COST_PER_1K_TOKENS` (an illustrative price
 per 1,000 tokens for the Governance page, unset by default, never a real price). The kill switch
 is data (`agent_controls`), not a setting.
 
@@ -628,4 +921,9 @@ the caller signed in), the demo tour (`GET /api/dev/tour`) and "review as" on ap
 - Not production banking software: no SSO, no core-banking integration, no real email, no
   regulatory certification, no claim of compliance with any regulator's rules.
 - No real customer data. Ever.
-- Credit decisions are always made by people; the system only drafts and routes.
+- Credit decisions are always made by people; the system only drafts and routes. The credit
+  decision, conditions, booking and the annual review are forms a person fills in, audited; no
+  agent proposes them. Booking writes only to this database (no core-banking call).
+- Screening, haircuts, FX rates and concentration thresholds are illustrative: a fictional list,
+  demo-grade name matching, invented tables. Not a screening product, a collateral policy, market
+  data or limits.

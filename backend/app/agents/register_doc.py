@@ -71,7 +71,13 @@ def _card(c: AgentCardOut) -> list[str]:
         "**Actions it may propose**",
         "",
     ]
-    if c.proposes:
+    if c.proposes and any(p.proposer_roles for p in c.proposes):
+        lines += ["| Action | Asked for by | Approved by | Four-eyes |", "|---|---|---|---|"]
+        for p in c.proposes:
+            askers = " or ".join(ROLE_NAMES[r] for r in p.proposer_roles) or "an agent"
+            roles = " or ".join(ROLE_NAMES[r] for r in p.approval_roles)
+            lines.append(f"| `{p.action.value}` | {askers} | {roles} | {_yes(p.four_eyes)} |")
+    elif c.proposes:
         lines += ["| Action | Approved by | Four-eyes |", "|---|---|---|"]
         for p in c.proposes:
             roles = " or ".join(ROLE_NAMES[r] for r in p.approval_roles)

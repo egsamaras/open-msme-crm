@@ -6,6 +6,7 @@ scale. `payload_edits` is the field-level diff of a proposal against what the re
 the approvals API reuses it for the "What the reviewer changed" view.
 """
 
+import dataclasses
 import math
 import re
 import statistics
@@ -24,6 +25,7 @@ from app.agents import cards
 from app.agents.actions import LOCKED_FIELDS
 from app.agents.cassettes import ReplayProvider
 from app.agents.minimise import PSEUDONYMISATION
+from app.agents.runtime import APPLY_FAILED_EVENT, APPROVED_STATUSES, ORPHANED_ITEM_NOTE
 from app.core.config import get_settings
 from app.models import AgentRun, ApprovalItem, AuditEvent
 from app.models.base import utcnow
@@ -39,6 +41,7 @@ from app.schemas.governance import (
     LlmUsage,
     RunStats,
 )
+from app.services.approvals import human_initiated
 
 # ---------------- field-level diff ----------------
 
@@ -186,14 +189,39 @@ class ApprovalRow:
     edited_payload: dict[str, Any] | None
     created_at: datetime
     resolved_at: datetime | None
+    # Closed by `runtime.close_orphaned_items` (its run failed first), not decided by a person.
+    closed_without_decision: bool = False
+    # Approved, but its run failed before the change was made (`runtime.record_apply_failures`).
+    apply_failed: bool = False
+
+
+def closed_without_decision(item: ApprovalItem) -> bool:
+    """A REJECTED item with no reviewer and the orphan note: the system closed it because its run
+    stopped before waiting for a decision (`runtime.close_orphaned_items`). Nobody rejected it."""
+    return (
+        item.status == ApprovalStatus.REJECTED
+        and item.reviewer_id is None
+        and item.review_note == ORPHANED_ITEM_NOTE
+    )
 
 
 @dataclass
 class _Decisions:
     counts: Counter[ApprovalStatus] = field(default_factory=Counter)
     seconds: list[float] = field(default_factory=list)
+    closed: int = 0
+    not_applied: int = 0
 
     def add(self, a: ApprovalRow) -> None:
+        if a.closed_without_decision:
+            # Not a reviewer's rejection: kept out of decided, the rates and the decision times.
+            self.closed += 1
+            return
+        if a.apply_failed and a.status in APPROVED_STATUSES:
+            # Approved, but nothing was applied: counted apart from clean approvals, and kept
+            # out of decided and the rates, so a failed run doesn't lift the approval rate.
+            self.not_applied += 1
+            return
         self.counts[a.status] += 1
         if a.status != ApprovalStatus.PENDING and a.resolved_at is not None:
             self.seconds.append(max((a.resolved_at - a.created_at).total_seconds(), 0.0))
@@ -204,12 +232,14 @@ class _Decisions:
         rejected = c[ApprovalStatus.REJECTED]
         decided = approved + edited + rejected
         return DecisionStats(
-            proposed=sum(c.values()),
+            proposed=sum(c.values()) + self.closed + self.not_applied,
             approved=approved,
             edited=edited,
             rejected=rejected,
             pending=c[ApprovalStatus.PENDING],
             decided=decided,
+            closed_without_decision=self.closed,
+            approved_not_applied=self.not_applied,
             approval_rate_pct=pct(approved, decided),
             edit_rate_pct=pct(edited, decided),
             rejection_rate_pct=pct(rejected, decided),
@@ -343,7 +373,11 @@ def compute(
             for name in names
         ],
         actions=[
-            ActionStats(action_type=action, **by_action[action].stats().model_dump())
+            ActionStats(
+                action_type=action,
+                human_initiated=human_initiated(action),
+                **by_action[action].stats().model_dump(),
+            )
             for action in ActionType
             if action in by_action
         ],
@@ -378,6 +412,7 @@ async def metrics(session: AsyncSession, days: int | None = None) -> GovernanceM
             edited_payload=item.edited_payload,
             created_at=item.created_at,
             resolved_at=item.resolved_at,
+            closed_without_decision=closed_without_decision(item),
         )
         for item, agent_name in (await session.execute(approval_stmt)).all()
     ]
@@ -398,18 +433,25 @@ async def metrics(session: AsyncSession, days: int | None = None) -> GovernanceM
 
     acknowledged: set[uuid.UUID] = set()
     if approvals:
-        events = await session.execute(
-            select(AuditEvent.entity_id, AuditEvent.payload).where(
-                AuditEvent.action == "approval.resolved",
-                AuditEvent.entity_type == "approval_item",
-                AuditEvent.entity_id.in_([str(a.id) for a in approvals]),
+        events = (
+            await session.execute(
+                select(AuditEvent.entity_id, AuditEvent.action, AuditEvent.payload).where(
+                    AuditEvent.action.in_(["approval.resolved", APPLY_FAILED_EVENT]),
+                    AuditEvent.entity_type == "approval_item",
+                    AuditEvent.entity_id.in_([str(a.id) for a in approvals]),
+                )
             )
-        )
+        ).all()
         acknowledged = {
             uuid.UUID(entity_id)
-            for entity_id, payload in events.all()
-            if entity_id and payload.get("acknowledged_warnings")
+            for entity_id, action, payload in events
+            if entity_id and action == "approval.resolved" and payload.get("acknowledged_warnings")
         }
+        not_applied = {e for e, action, _ in events if e and action == APPLY_FAILED_EVENT}
+        approvals = [
+            dataclasses.replace(a, apply_failed=True) if str(a.id) in not_applied else a
+            for a in approvals
+        ]
 
     return compute(
         runs,

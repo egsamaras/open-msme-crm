@@ -27,6 +27,7 @@ CLIENT_BANNED = [
     "BOUNCED_CHEQUES",
     "UTILIZATION_SPIKE",
     "DOC_EXPIRY",
+    "VALUATION_STALE",
 ]
 EMAIL_FIELDS = ["email_subject", "email_body"]
 
@@ -157,7 +158,43 @@ COVENANT: dict[str, Any] = {
 COVENANT_ANALYSIS = {
     "summary": "For Palm Lane Kitchens: the DSCR covenant (>= 1.25) failed at 1.08 on the "
     "figures to 2026-09-30.",
-    "likely_causes": ["a facility covenant failed on the latest figures"],
+    "likely_causes": ["a facility covenant failed its latest test"],
+}
+
+# ---- an old property valuation next to a pinned line (medium: the call route) ----
+
+V = "ews-stale-valuation"
+STALE: dict[str, Any] = {
+    "company": {"id": eid(f"{V}/company"), "name": "Cedar Point Fabrication", "currency": "AED"},
+    "relationship_manager": "Samira Bakr",
+    "contact": None,
+    "signals": [
+        {
+            "id": eid(f"{V}/signal/valuation"),
+            "trigger": "VALUATION_STALE",
+            "severity": "MEDIUM",
+            "metrics": {
+                "collateral_type": "REAL_ESTATE",
+                "valuation_date": "2025-04-02",
+                "age_days": 609,
+                "max_months": 12,
+                "source_record_ids": [eid(f"{V}/collateral/property")],
+            },
+        },
+        {
+            "id": eid(f"{V}/signal/utilisation"),
+            "trigger": "UTILIZATION_SPIKE",
+            "severity": "MEDIUM",
+            "metrics": {
+                "facility_product": "WORKING_CAPITAL",
+                "days_above": 35,
+                "latest_utilization_pct": "93.40",
+                "threshold_pct": "90",
+                "threshold_days": 30,
+                "source_record_ids": [eid(f"{V}/facility/wc")],
+            },
+        },
+    ],
 }
 
 CASES = [
@@ -183,6 +220,19 @@ CASES = [
             "required_citations": [s["id"] for s in PINNED["signals"]],
             "required_fields": ["summary", "likely_causes"],
             "names_not_sent": ["Leena Qasim", "Yusuf Rahimi"],
+        },
+    },
+    {
+        "id": "ews-root-cause-stale-valuation",
+        "task": ROOT_CAUSE,
+        "kind": "golden",
+        "description": "A property valuation older than the limit next to a pinned "
+        "working-capital line.",
+        "inputs": {"context": STALE},
+        "expect": {
+            "required_citations": [s["id"] for s in STALE["signals"]],
+            "required_fields": ["summary", "likely_causes"],
+            "names_not_sent": ["Samira Bakr"],
         },
     },
     {

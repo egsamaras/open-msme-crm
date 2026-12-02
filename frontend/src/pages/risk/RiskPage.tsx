@@ -1,17 +1,21 @@
 import { useState, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import { useSignals, useUpdateSignal, type Signal } from '@/api/risk'
 import { useMe } from '@/auth'
 import { ScanPanel } from '@/components/ScanPanel'
 import { Tabs } from '@/components/Tabs'
+import { WatchBadge } from '@/components/WatchlistPanel'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
 import { SCAN_ROLES } from '@/lib/agents'
 import { SEVERITY_TONE, TRIGGER_LABEL, describeSignal } from '@/lib/ews'
 import { formatDate, titleCase } from '@/lib/format'
 
 const CAN_UPDATE = new Set(['RM', 'CREDIT_OFFICER', 'ADMIN'])
+// Open high and critical alerts gate the watchlist (four-eyes), so only a credit officer resolves
+// them; the server refuses an RM (403).
+const SERIOUS = new Set(['HIGH', 'CRITICAL'])
 
-function SignalActions({ signal }: { signal: Signal }) {
+function SignalActions({ signal, role }: { signal: Signal; role: string }) {
   const update = useUpdateSignal(signal.id)
   const [resolving, setResolving] = useState(false)
   const [note, setNote] = useState('')
@@ -42,30 +46,48 @@ function SignalActions({ signal }: { signal: Signal }) {
           Investigate
         </button>
       )}
-      <button type="button" onClick={() => setResolving(true)} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-50">
-        Resolve…
-      </button>
+      {role === 'RM' && SERIOUS.has(signal.severity) ? (
+        <span className="text-xs text-slate-500">A credit officer resolves a {signal.severity.toLowerCase()} alert.</span>
+      ) : (
+        <button type="button" onClick={() => setResolving(true)} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs hover:bg-slate-50">
+          Resolve…
+        </button>
+      )}
     </div>
   )
 }
 
 export function RiskPage() {
   const [tab, setTab] = useState<'open' | 'resolved'>('open')
-  const signals = useSignals(tab)
+  // ?watch_only=true keeps only accounts on the watchlist, so other pages can link to it.
+  const [params, setParams] = useSearchParams()
+  const watchOnly = params.get('watch_only') === 'true'
+  const signals = useSignals(tab, watchOnly)
   const role = useMe().data?.role ?? ''
 
   return (
     <>
       <PageHeader title="Risk radar" description="Early-warning alerts from fixed, tested rules, most severe first, with the exact values that fired each one." />
       {SCAN_ROLES.has(role) && <div className="mb-5"><ScanPanel /></div>}
-      <Tabs label="Alert state" active={tab} onChange={setTab} tabs={[{ key: 'open', label: 'Open' }, { key: 'resolved', label: 'Resolved' }]} />
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <Tabs label="Alert state" active={tab} onChange={setTab} tabs={[{ key: 'open', label: 'Open' }, { key: 'resolved', label: 'Resolved' }]} />
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            checked={watchOnly}
+            onChange={(e) => setParams(e.target.checked ? { watch_only: 'true' } : {}, { replace: true })}
+            className="size-4 rounded border-slate-300"
+          />
+          Watchlist accounts only
+        </label>
+      </div>
       <Card className="mt-5 overflow-hidden">
         {signals.isPending ? (
           <Loading />
         ) : signals.isError ? (
           <ErrorState error={signals.error} onRetry={() => void signals.refetch()} />
         ) : signals.data.length === 0 ? (
-          <EmptyState title={tab === 'open' ? 'No open alerts' : 'Nothing resolved yet'}>
+          <EmptyState title={watchOnly ? 'No alerts on watchlist accounts' : tab === 'open' ? 'No open alerts' : 'Nothing resolved yet'}>
             {tab === 'open' && SCAN_ROLES.has(role) && <p>Run a portfolio scan to check accounts against the rules.</p>}
           </EmptyState>
         ) : (
@@ -86,6 +108,9 @@ export function RiskPage() {
                     <td className="px-3 py-3"><Badge tone={SEVERITY_TONE[s.severity]}>{titleCase(s.severity)}</Badge></td>
                     <td className="px-3 py-3">
                       <Link to={`/accounts/${s.company_id}`} className="font-medium hover:underline">{s.company_name}</Link>
+                      {s.company_watch_status && s.company_watch_status !== 'STANDARD' && (
+                        <span className="ml-2 align-middle"><WatchBadge status={s.company_watch_status} /></span>
+                      )}
                       <div className="text-xs text-slate-500">Detected {formatDate(s.detected_at)}</div>
                     </td>
                     <td className="max-w-md px-3 py-3">
@@ -106,7 +131,7 @@ export function RiskPage() {
                           {s.resolution_note && <>: “{s.resolution_note}”</>}
                         </p>
                       ) : CAN_UPDATE.has(role) ? (
-                        <SignalActions signal={s} />
+                        <SignalActions signal={s} role={role} />
                       ) : (
                         <span className="text-xs text-slate-400">View only</span>
                       )}

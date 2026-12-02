@@ -41,7 +41,7 @@ from app.models.enums import (
     Role,
     VerificationStatus,
 )
-from app.services import audit
+from app.services import audit, locks
 from app.services import financial_math as fm
 from app.services.ews_rules import EXPIRING_DOCS, renewal_complete
 from app.services.kyb import ExtractedFields, reconcile, validate
@@ -210,6 +210,16 @@ async def mark_verified(state: State) -> State:
     async with get_sessionmaker()() as session:
         doc = await session.get(Document, uuid.UUID(state["document_id"]))
         assert doc is not None
+        # A licence or certificate may clear PENDING_RENEWAL on the company. Lock the company row
+        # now, before the first audit record takes the audit lock, in the order every company
+        # writer takes them (row, then audit; `app/services/locks.py`): updating the row while
+        # holding the audit lock would wait for it against a writer holding the row and waiting
+        # for the audit lock, and the two would deadlock.
+        company = (
+            await locks.lock_company(session, doc.company_id)
+            if doc.doc_type in EXPIRING_DOCS
+            else None
+        )
         doc.verification_status = VerificationStatus.VERIFIED
         doc.extracted_fields = extracted
         if extracted.get("expiry_date"):
@@ -224,7 +234,7 @@ async def mark_verified(state: State) -> State:
             actor_user_id=ctx.user_id,
         )
         output: dict[str, Any] = {"status": "VERIFIED"}
-        if doc.doc_type in EXPIRING_DOCS and await _clear_pending_renewal(session, doc):
+        if company is not None and await _clear_pending_renewal(session, doc, company):
             output["kyb_status"] = {
                 "from": KybStatus.PENDING_RENEWAL.value,
                 "to": KybStatus.VERIFIED.value,
@@ -234,13 +244,12 @@ async def mark_verified(state: State) -> State:
     return {}
 
 
-async def _clear_pending_renewal(session: AsyncSession, doc: Document) -> bool:
+async def _clear_pending_renewal(session: AsyncSession, doc: Document, company: Company) -> bool:
     """A verified renewal clears PENDING_RENEWAL once neither licence nor certificate in force is
-    within the expiry alert's window. FLAGGED is never cleared this way (the demo has no action that
-    clears a flag)."""
+    within the expiry alert's window. FLAGGED is never cleared this way: only an approved
+    CLEAR_KYB_FLAG proposal clears it (`app/agents/graphs/proposal.py`). `company` is the
+    document's company, locked and re-read (`locks.lock_company`), so its status is current."""
     ctx = current()
-    company = await session.get(Company, doc.company_id)
-    assert company is not None
     if company.kyb_status != KybStatus.PENDING_RENEWAL:
         return False
     # The query flushes first, so it sees this document as verified with its new date.
@@ -278,8 +287,9 @@ def propose_update(state: dict[str, Any]) -> Proposal:
             "owners": r["proposed_owners"],
             "discrepancies": r["discrepancies"],
             "rationale": "The declaration differs from the ownership register. Approving updates "
-            "the register to the percentages below and marks the declaration verified; new owners "
-            "start with PEP and sanctions screening pending.",
+            "the register to the percentages below and marks the declaration verified. New owners "
+            "are screened against the sanctions and PEP test list when this is approved; a "
+            "possible match stays pending for compliance.",
         },
     }
 

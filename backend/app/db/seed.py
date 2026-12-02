@@ -26,20 +26,28 @@ from app.core.security import hash_password
 from app.db.session import dispose_engine, get_sessionmaker
 from app.models import (
     BeneficialOwner,
+    Collateral,
     Company,
     Contact,
+    CreditDecision,
     Deal,
+    DecisionCondition,
     Document,
     Facility,
     FacilityUtilization,
     FinancialSnapshot,
     Interaction,
+    ScreeningResult,
     Task,
     User,
 )
 from app.models.base import Base
 from app.models.enums import (
     ISLAMIC_PRODUCTS,
+    CollateralStatus,
+    CollateralType,
+    ConditionStatus,
+    CreditOutcome,
     DealStage,
     DocumentType,
     InteractionType,
@@ -48,23 +56,22 @@ from app.models.enums import (
     PeriodType,
     Product,
     Role,
+    ScreeningResultStatus,
     ScreeningStatus,
     TaskSource,
+    TaskStatus,
     VerificationStatus,
+    WatchStatus,
 )
+from app.services import financial_math as fm
+from app.services import watchlist
+from app.services.fx import ILLUSTRATIVE_FX_PER_USD
 
 NAMESPACE = uuid.UUID("6f1c3c2e-6d1e-4c38-9a59-3f5f0f6c2a11")
 CENT = Decimal("0.01")
 
-# Local currency units per USD (pegged rates, rounded).
-FX_PER_USD = {
-    "BHD": Decimal("0.376"),
-    "SAR": Decimal("3.75"),
-    "AED": Decimal("3.6725"),
-    "KWD": Decimal("0.307"),
-    "OMR": Decimal("0.385"),
-    "QAR": Decimal("3.64"),
-}
+# Local currency units per USD (pegged rates, rounded). The portfolio view uses the same table.
+FX_PER_USD = ILLUSTRATIVE_FX_PER_USD
 COUNTRY_CCY = {"BH": "BHD", "SA": "SAR", "AE": "AED", "KW": "KWD", "OM": "OMR", "QA": "QAR"}
 
 
@@ -560,11 +567,431 @@ def build(today: date, password_hash: str) -> list[Base]:
             )
         )
 
+    plant_kyb_flag(rows, today)
+    plant_screening_match(rows, today)
+    plant_covenant_frequency(rows)
+    plant_credit(rows, today)
+    plant_collateral(rows, today)
+    plant_covenant_tests(rows, today)
+    plant_watchlist(rows, today)
+    plant_renewals(rows, today)
     return rows
+
+
+def plant_kyb_flag(rows: list[Base], today: date) -> None:
+    """Banking depth, step A: Marina Cafe's KYB is flagged because a re-uploaded licence failed the
+    check. The original verified licence is still in force, so clearing the flag goes to VERIFIED.
+    Applied after the other rows are built and draws no random numbers, so nothing else moves."""
+    key = "marina-cafe"
+    company = next(r for r in rows if isinstance(r, Company) and r.id == sid("company", key))
+    company.kyb_status = KybStatus.FLAGGED
+    wrong_cr = "QA-100777"
+    rows.append(
+        Document(
+            id=sid("doc", key, "licence-reupload"),
+            company_id=company.id,
+            doc_type=DocumentType.TRADE_LICENSE,
+            file_name=f"{key}-trade-licence-reupload.txt",
+            content_text=(
+                "TRADE LICENCE\n"
+                f"Legal name: {company.legal_name}\n"
+                f"CR number: {wrong_cr}\n"
+                f"Expiry date: {(today + timedelta(days=400)).isoformat()}\n"
+            ),
+            verification_status=VerificationStatus.REJECTED,
+            extracted_fields={
+                "cr_number": wrong_cr,
+                "discrepancies": [
+                    {
+                        "kind": "cr_number",
+                        "detail": f"CR number {wrong_cr} on the licence does not match the "
+                        f"record ({company.cr_number})",
+                    }
+                ],
+            },
+        )
+    )
+
+
+SCREENING_PLANT = ("oasis-clinics", 0, "FTL-S-001")
+
+
+def plant_screening_match(rows: list[Base], today: date) -> None:
+    """Banking depth, step B: Oasis Clinics' largest owner is a possible match on the fictional
+    sanctions test list (a spelling variant of their name, same nationality), so their sanctions
+    screening is PENDING and the deal in underwriting can't go to approval until compliance
+    resolves it. Every other seeded owner screens clear (a test checks this). Applied after the
+    other rows are built and draws no random numbers."""
+    from app.services import screening  # local: keeps the seed's import light
+
+    key, index, entry_id = SCREENING_PLANT
+    owner = next(
+        r for r in rows if isinstance(r, BeneficialOwner) and r.id == sid("owner", key, index)
+    )
+    entry = next(e for e in screening.load_list() if e.id == entry_id)
+    found = screening.match(owner.full_name, owner.nationality, entry)
+    owner.sanctions_status = ScreeningStatus.PENDING
+    rows.append(
+        ScreeningResult(
+            id=sid("screening", key, index, entry_id),
+            company_id=owner.company_id,
+            owner_id=owner.id,
+            list_type=entry.list,
+            entry_id=entry.id,
+            entry_name=entry.name,
+            score=found.score,
+            matched_fields=found.matched_fields,
+            status=ScreeningResultStatus.POSSIBLE_MATCH,
+            screened_at=datetime.combine(today - timedelta(days=1), time(9, 0), tzinfo=UTC),
+            resolved_by_id=None,
+            resolved_at=None,
+            approval_item_id=None,
+        )
+    )
+
+
+CREDIT_DECIDED = "nakheel-dates"  # DISBURSED deal: its decision booked the second facility
+CREDIT_CHECKLIST = ("sadaf-build", "nakheel-dates")  # deals that need a complete checklist
+
+
+def plant_credit(rows: list[Base], today: date) -> None:
+    """Banking depth, step C. Every company gets a next credit review 90 to 360 days out, from
+    its own generator. Sadaf Build (in Approval, undecided) and Nakheel Dates (booked) get the
+    verified financial statements and bank statement a complete checklist needs, so Sadaf can be
+    booked once decided. Nakheel's disbursed deal gets the decision that booked its second
+    facility: approved with one condition, met. Applied after the other rows are built; draws
+    nothing from the per-company generators."""
+    companies = {r.id: r for r in rows if isinstance(r, Company)}
+    for c in COMPANIES:
+        company = companies[sid("company", c.key)]
+        company.next_credit_review = today + timedelta(
+            days=random.Random(f"{c.key}:credit-review").randint(90, 360)
+        )
+    for key in CREDIT_CHECKLIST:
+        cid = sid("company", key)
+        for doc_key, doc_type, label in (
+            ("financials", DocumentType.FINANCIAL_STATEMENT, "financial-statements"),
+            ("bank-statement", DocumentType.BANK_STATEMENT, "bank-statement"),
+        ):
+            rows.append(
+                Document(
+                    id=sid("doc", key, doc_key),
+                    company_id=cid,
+                    doc_type=doc_type,
+                    file_name=f"{key}-{label}.pdf",
+                    verification_status=VerificationStatus.VERIFIED,
+                    extracted_fields={},
+                )
+            )
+
+    key = CREDIT_DECIDED
+    facility = next(
+        r for r in rows if isinstance(r, Facility) and r.id == sid("facility", key, "second")
+    )
+    deal = next(r for r in rows if isinstance(r, Deal) and r.id == sid("deal", key))
+    users = {r.email: r for r in rows if isinstance(r, User)}
+    decided = datetime.combine(facility.start_date - timedelta(days=7), time(11, 0), tzinfo=UTC)
+    assert facility.maturity_date is not None
+    tenor = max(1, round((facility.maturity_date - facility.start_date).days / 30.4375))
+    decision_id = sid("decision", key)
+    rows.append(
+        CreditDecision(
+            id=decision_id,
+            deal_id=deal.id,
+            outcome=CreditOutcome.APPROVED_WITH_CONDITIONS,
+            approved_amount=facility.sanctioned_limit,
+            tenor_months=tenor,
+            rate_pct=facility.rate_pct,
+            covenants=list(facility.covenants),
+            # The deal and the facility were drawn independently (pre-batch rows that stay as
+            # they are), so the decision says why the limit is above the amount asked for.
+            note=(
+                f"Approved on the credit memo. The {deal.requested_amount:,.2f} requested was "
+                f"raised to {facility.sanctioned_limit:,.2f} at credit committee to cover the "
+                "seasonal stock build; seasonal cash flow is covered by the limit."
+            ),
+            decided_by_id=users["credit@demo.local"].id,
+            decided_at=decided,
+            facility_id=facility.id,
+        )
+    )
+    rows.append(
+        DecisionCondition(
+            id=sid("condition", key, 0),
+            decision_id=decision_id,
+            position=0,
+            text="Signed board resolution approving the facility",
+            status=ConditionStatus.MET,
+            met_by_id=users["rm@demo.local"].id,
+            met_at=decided + timedelta(days=3),
+            met_note="Board resolution received and filed.",
+        )
+    )
+
+
+VALUER = "Example Valuation Services (fictional)"
+COLLATERAL_STALE = "falcon-steel"  # real estate valued 20 months ago: VALUATION_STALE MEDIUM
+COLLATERAL_THIN = "azure-pack"  # security below full cover
+COLLATERAL_GUARANTEED = "gulf-spice"  # a personal guarantee and an assignment of receivables
+
+
+def plant_collateral(rows: list[Base], today: date) -> None:
+    """Banking depth, step D: one to three items of security per company, from each company's
+    own generator (`<key>:collateral`). Real estate is valued within the last year and secures
+    the second facility, so coverage sits above 100% and nothing alerts, except three plants:
+    Falcon Steel's property was valued 20 months ago (VALUATION_STALE, MEDIUM), Azure Pack's
+    security covers less than its limits, and Gulf Spice holds a personal guarantee and an
+    assignment of receivables. Applied after the other rows are built."""
+    companies = {r.id: r for r in rows if isinstance(r, Company)}
+    owners = {r.id: r for r in rows if isinstance(r, BeneficialOwner)}
+    facilities: dict[uuid.UUID, list[Facility]] = {}
+    for r in rows:
+        if isinstance(r, Facility):
+            facilities.setdefault(r.company_id, []).append(r)
+    for idx, c in enumerate(COMPANIES):
+        rng = random.Random(f"{c.key}:collateral")
+        company = companies[sid("company", c.key)]
+        exposure = sum((f.sanctioned_limit for f in facilities[company.id]), Decimal(0))
+        second = sid("facility", c.key, "second")
+        owner = owners[sid("owner", c.key, 0)]
+
+        def item(
+            n: int,
+            kind: CollateralType,
+            description: str,
+            value: Decimal,
+            *,
+            facility_id: uuid.UUID | None = None,
+            valued: date | None = None,
+            charge: bool = False,
+            guarantor: str | None = None,
+            company: Company = company,
+            key: str = c.key,
+        ) -> Collateral:
+            return Collateral(
+                id=sid("collateral", key, n),
+                company_id=company.id,
+                facility_id=facility_id,
+                collateral_type=kind,
+                description=description,
+                market_value=money(value),
+                currency=company.currency,
+                valuation_date=valued,
+                valuer=VALUER if valued else None,
+                charge_registered=charge,
+                guarantor_name=guarantor,
+                status=CollateralStatus.ACTIVE,
+            )
+
+        if c.key == COLLATERAL_GUARANTEED:
+            rows.append(
+                item(
+                    0,
+                    CollateralType.ASSIGNMENT_OF_RECEIVABLES,
+                    "Assignment of trade receivables from wholesale buyers",
+                    exposure * Decimal(str(rng.uniform(2.3, 2.6))),
+                    valued=today - timedelta(days=rng.randint(30, 150)),
+                    charge=True,
+                )
+            )
+            rows.append(
+                item(
+                    1,
+                    CollateralType.PERSONAL_GUARANTEE,
+                    "Personal guarantee of the majority owner",
+                    exposure,
+                    guarantor=owner.full_name,
+                )
+            )
+            continue
+        cover = (
+            Decimal(str(rng.uniform(0.8, 0.95)))
+            if c.key == COLLATERAL_THIN
+            else Decimal(str(rng.uniform(1.6, 2.2)))
+        )
+        valued = (
+            fm.add_months(today, -20)
+            if c.key == COLLATERAL_STALE
+            else today - timedelta(days=rng.randint(30, 330))
+        )
+        rows.append(
+            item(
+                0,
+                CollateralType.REAL_ESTATE,
+                f"Mortgage over the {c.trading_name} business premises",
+                exposure * cover,
+                facility_id=second,
+                valued=valued,
+                charge=True,
+            )
+        )
+        extras = rng.randint(0, 2)
+        if extras >= 1:
+            kind = [
+                CollateralType.CASH_MARGIN,
+                CollateralType.POST_DATED_CHEQUES,
+                CollateralType.CORPORATE_GUARANTEE,
+            ][idx % 3]
+            share = {
+                CollateralType.CASH_MARGIN: Decimal(str(rng.uniform(0.05, 0.15))),
+                CollateralType.POST_DATED_CHEQUES: Decimal(str(rng.uniform(0.2, 0.4))),
+                CollateralType.CORPORATE_GUARANTEE: Decimal(str(rng.uniform(0.3, 0.5))),
+            }[kind]
+            rows.append(
+                item(
+                    1,
+                    kind,
+                    {
+                        CollateralType.CASH_MARGIN: "Cash margin held on deposit",
+                        CollateralType.POST_DATED_CHEQUES: "Post-dated cheques for instalments",
+                        CollateralType.CORPORATE_GUARANTEE: "Guarantee from the parent company",
+                    }[kind],
+                    exposure * share,
+                    charge=kind == CollateralType.CASH_MARGIN,
+                    guarantor=(
+                        f"{c.trading_name} Holding"
+                        if kind == CollateralType.CORPORATE_GUARANTEE
+                        else None
+                    ),
+                )
+            )
+        if extras == 2:
+            rows.append(
+                item(
+                    2,
+                    CollateralType.PERSONAL_GUARANTEE,
+                    "Personal guarantee of the largest owner",
+                    exposure,
+                    guarantor=owner.full_name,
+                )
+            )
+
+
+def plant_covenant_frequency(rows: list[Base]) -> None:
+    """Banking depth, step E: every covenant is tested quarterly. Runs before `plant_credit`, so
+    Nakheel's decision copies the frequency too."""
+    for r in rows:
+        if isinstance(r, Facility) and r.covenants:
+            r.covenants = [{**c, "frequency": "QUARTERLY"} for c in r.covenants]
+
+
+COVENANT_BREACH_PLANT = "pearl-bay"  # term loan DSCR covenant breaches its latest quarterly test
+COVENANT_BREACH_EBITDA = Decimal("0.45")  # share of the seeded EBITDA Pearl Bay keeps
+
+
+def plant_covenant_tests(rows: list[Base], today: date) -> None:
+    """Banking depth, step E. Pearl Bay's EBITDA on its six monthly snapshots is cut to 45% of the
+    seeded figure, so the DSCR covenant on its term loan breaches its latest quarterly test
+    (COVENANT_BREACH, HIGH; it joins Pearl Bay's existing review). Then every covenant's tests due
+    by today are recorded with `covenants.due_tests`: with six months of figures, the latest
+    quarter-end or two are testable and earlier ones wait for accounts. Applied last; draws no
+    random numbers."""
+    from app.services import covenants  # local: keeps the seed's import light
+
+    pearl = sid("company", COVENANT_BREACH_PLANT)
+    snapshots: dict[uuid.UUID, list[FinancialSnapshot]] = {}
+    for r in rows:
+        if isinstance(r, FinancialSnapshot):
+            if r.company_id == pearl:
+                r.ebitda = money(r.ebitda * COVENANT_BREACH_EBITDA)
+                r.net_profit = money((r.ebitda - r.interest_expense) * Decimal("0.85"))
+            snapshots.setdefault(r.company_id, []).append(r)
+    facilities = [r for r in rows if isinstance(r, Facility) and r.covenants]
+    for f in facilities:
+        for test in covenants.due_tests(f, snapshots.get(f.company_id, []), [], today):
+            tested = min(test.test_date + timedelta(days=1), today)
+            rows.append(covenants.row(test, datetime.combine(tested, time(6, 0), tzinfo=UTC)))
+
+
+WATCHLIST_PLANT = "nakheel-dates"  # on WATCH, nothing open: the removal demo
+WATCHLIST_PLAN = "Monthly call; obtain management accounts; review stock levels after the season"
+# A fixed id, not `watchlist.review_task_id` (which folds in the review date, so a re-seed on a
+# later day would add a second task): a re-seed moves this one's due date with the review date.
+WATCHLIST_REVIEW_TASK = sid("task", WATCHLIST_PLANT, "watch-review")
+
+
+def plant_watchlist(rows: list[Base], today: date) -> None:
+    """Banking depth, step F. Nakheel Dates has been on WATCH for 120 days, with an action plan and
+    a review due in 10 days, and nothing open that would keep it there, so it can be proposed off
+    the list. Every other account is STANDARD (the column default). Like an entry the app places,
+    it has the RM's open review task due on the review date (`WATCHLIST_REVIEW_TASK`; `seed`
+    closes any other open one, so a re-seed leaves exactly one). Draws no random numbers."""
+    company = next(
+        r for r in rows if isinstance(r, Company) and r.id == sid("company", WATCHLIST_PLANT)
+    )
+    review_date = today + timedelta(days=10)
+    company.watch_status = WatchStatus.WATCH
+    company.watch_since = today - timedelta(days=120)
+    company.watch_review_date = review_date
+    company.watch_plan = WATCHLIST_PLAN
+    rows.append(
+        Task(
+            id=WATCHLIST_REVIEW_TASK,
+            company_id=company.id,
+            assignee_id=company.rm_id,
+            title=watchlist.review_task_title(company, WatchStatus.WATCH),
+            due_date=review_date,
+            status=TaskStatus.OPEN,
+            source=TaskSource.AGENT,
+        )
+    )
+
+
+RENEWAL_PLANT = "falcon-steel"  # its second facility matures in 45 days
+RENEWAL_MATURITY_DAYS = 45
+REVIEW_DUE_PLANT = "dunes-logistics"  # annual credit review in 20 days
+REVIEW_DUE_DAYS = 20
+REVIEW_OVERDUE_PLANT = "pearl-bay"  # annual credit review overdue by 10 days
+REVIEW_OVERDUE_DAYS = 10
+
+
+def plant_renewals(rows: list[Base], today: date) -> None:
+    """Banking depth, step G. Falcon Steel's second facility matures in 45 days (inside the 90-day
+    renewal window), Dunes Freight's annual credit review falls in 20 days and Pearl Bay's is 10
+    days overdue (both inside the 60-day review window). No other seeded item is due. Draws no
+    random numbers."""
+    facility = next(
+        r
+        for r in rows
+        if isinstance(r, Facility) and r.id == sid("facility", RENEWAL_PLANT, "second")
+    )
+    facility.maturity_date = today + timedelta(days=RENEWAL_MATURITY_DAYS)
+    companies = {r.id: r for r in rows if isinstance(r, Company)}
+    companies[sid("company", REVIEW_DUE_PLANT)].next_credit_review = today + timedelta(
+        days=REVIEW_DUE_DAYS
+    )
+    companies[sid("company", REVIEW_OVERDUE_PLANT)].next_credit_review = today - timedelta(
+        days=REVIEW_OVERDUE_DAYS
+    )
+
+
+async def adopt_screening_ids(session: AsyncSession, rows: list[Base]) -> None:
+    """A screening result is unique per (owner, list, entry), but merge matches rows only by
+    primary key. If the owner was screened in the app before this seed's result existed (a
+    database seeded earlier and then upgraded), the app stored the same match under a random id;
+    the seeded row takes that id so the merge rewrites it instead of inserting a duplicate."""
+    for row in rows:
+        if not isinstance(row, ScreeningResult):
+            continue
+        existing = await session.scalar(
+            select(ScreeningResult.id).where(
+                ScreeningResult.owner_id == row.owner_id,
+                ScreeningResult.list_type == row.list_type,
+                ScreeningResult.entry_id == row.entry_id,
+            )
+        )
+        if existing is not None:
+            row.id = existing
 
 
 async def seed(session: AsyncSession, today: date | None = None) -> int:
     rows = build(today or datetime.now(UTC).date(), hash_password(get_settings().seed_password))
+    # The seeded watchlist entry gets its review date and open review task afresh: any other open
+    # review task on the account (an earlier seed's, or one a review recorded in the app opened)
+    # is closed first, so the RM has exactly one, due on the new date. The merge below reopens the
+    # seeded one.
+    await watchlist.close_review_tasks(session, sid("company", WATCHLIST_PLANT))
+    await adopt_screening_ids(session, rows)
     for row in rows:
         await session.merge(row)
     await session.commit()

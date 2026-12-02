@@ -11,6 +11,7 @@ One model card per agent graph registered with the runtime. The same data is ser
 | [Early-warning review](#early-warning-review-ews_review) | credit officer | 2 | `ESCALATE_EWS`, `SEND_EMAIL`, `CREATE_TASK` |
 | [Portfolio scan](#portfolio-scan-ews_scan) | credit officer | 0 | nothing |
 | [KYB document check](#kyb-document-check-kyb_intake) | compliance officer | 1 | `UPDATE_KYB_RECORD`, `FLAG_KYB` |
+| [Proposal drafter](#proposal-drafter-proposal) | credit officer | 1 | `CLEAR_KYB_FLAG`, `RESOLVE_SCREENING_HIT`, `REQUEST_COVENANT_WAIVER`, `PLACE_ON_WATCHLIST`, `REMOVE_FROM_WATCHLIST`, `CREATE_TASK` |
 | [Follow-up suggester (demo)](#follow-up-suggester-demo-demo_followup) (development only) | relationship manager | 1 | `CREATE_TASK` |
 
 ## Pre-meeting briefing (`briefing`)
@@ -63,7 +64,7 @@ Drafts the six sections of a credit memo for a deal in credit underwriting. Rati
 |---|---|
 | Owner | credit officer |
 | LLM tasks | `cam_draft.sections` |
-| Data categories | `deal`, `company`, `facilities`, `snapshots`, `open_signals`, `documents`, `owners`, `calculated`, `benchmark` |
+| Data categories | `deal`, `company`, `facilities`, `snapshots`, `open_signals`, `documents`, `owners`, `collateral`, `calculated`, `benchmark` |
 | Pseudonymised | yes |
 | Guards | `pseudonymisation`, `citation_check`, `number_grounding` |
 | Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
@@ -92,9 +93,9 @@ Draft the credit appraisal memo sections around the calculated ratios and scorec
 
 | | |
 |---|---|
-| Prompt | `cam_draft.sections` version 2 |
-| Prompt SHA-256 | `9533787e8b312b38575f3d675c499680b0d4cd7932798b21583547e636fe736b` |
-| Data sent to the model | `deal` (`id`, `title`, `product`, `requested_amount`, `stage`); `company` (`id`, `name`, `legal_name`, `country`, `industry`, `tier`, `annual_turnover`, `currency`, `risk_rating`, `kyb_status`); `facilities`; `snapshots`; `open_signals`; `documents`; `owners` (`name`, `ownership_pct`, `is_ubo`, `pep`, `sanctions`); `calculated`; `benchmark` |
+| Prompt | `cam_draft.sections` version 4 |
+| Prompt SHA-256 | `87575e085b31baafcf514a9a32cde06845c67bc29f666e5fec40251ef4145175` |
+| Data sent to the model | `deal` (`id`, `title`, `product`, `requested_amount`, `stage`); `company` (`id`, `name`, `legal_name`, `country`, `industry`, `tier`, `annual_turnover`, `currency`, `risk_rating`, `kyb_status`, `watch_status`); `facilities`; `snapshots`; `open_signals`; `documents`; `owners` (`name`, `ownership_pct`, `is_ubo`, `pep`, `sanctions`); `collateral` (`id`, `type`, `facility_id`, `market_value`, `valuation_date`, `charge_registered`, `valuation_stale`); `calculated`; `benchmark` |
 | Pseudonymised | yes: `owners[].name` |
 | Guards | `pseudonymisation` (blocks), `citation_check` (blocks), `number_grounding` (warns) |
 | Mock answer | yes |
@@ -160,7 +161,7 @@ Draft the client email, call task and credit note that follow an early-warning r
 
 ## Portfolio scan (`ews_scan`)
 
-Checks the accounts its starter can see against fixed early-warning rules (balance drop, sustained utilisation, bounced cheques, licence or CR expiry, covenant breaches) and starts one early-warning review per company with new signals, or open ones now high or critical that were never escalated. No model is involved.
+Checks the accounts its starter can see against fixed early-warning rules (balance drop, sustained utilisation, bounced cheques, licence or CR expiry, a covenant's latest test breached and not waived, out-of-date valuations) and starts one early-warning review per company with new signals, or open ones now high or critical that were never escalated, and a watchlist proposal for each account whose breached covenant test or long-open high alert puts it there. No model is involved.
 
 | | |
 |---|---|
@@ -179,7 +180,9 @@ None: nothing it produces needs an approval.
 
 - Creates early-warning signals and refreshes the metrics of open ones (rules, no model).
 - Marks open expiry signals whose document is no longer in force.
+- Records covenant test results on their test dates (rules, no model).
 - Starts one early-warning review run per flagged company.
+- Starts a watchlist proposal for an account with a breached covenant test or a high alert open too long (rules, no model); a credit officer approves it.
 
 **Known limitations**
 
@@ -229,6 +232,55 @@ Extract plainly stated KYB fields from an uploaded document, treated as untruste
 | Data sent to the model | `id`; `doc_type`; `text` |
 | Pseudonymised | no. Exempt: the document itself is the data to extract, owner names included; masking them would defeat the extraction and its grounding check against the text |
 | Guards | `citation_check` (blocks), `extraction_grounding` (warns) |
+| Mock answer | yes |
+
+## Proposal drafter (`proposal`)
+
+Drafts the case for a change that a person (or the portfolio scan, for a watchlist entry, or the renewals job, for a renewal or annual-review task) asked for, so a second person can approve it. Fixed rules load the evidence and decide the outcome; the model writes only the rationale.
+
+| | |
+|---|---|
+| Owner | credit officer |
+| LLM tasks | `proposal.rationale` |
+| Data categories | `action`, `company`, `items`, `note` |
+| Pseudonymised | yes |
+| Guards | `pseudonymisation`, `citation_check`, `number_grounding` |
+| Providers | `mock`, `anthropic`, `openai_compatible`, `replay` |
+
+**Actions it may propose**
+
+| Action | Asked for by | Approved by | Four-eyes |
+|---|---|---|---|
+| `CLEAR_KYB_FLAG` | compliance officer or relationship manager or admin | compliance officer or admin | yes |
+| `RESOLVE_SCREENING_HIT` | compliance officer or admin | compliance officer or admin | yes |
+| `REQUEST_COVENANT_WAIVER` | credit officer or relationship manager or admin | credit officer or admin | yes |
+| `PLACE_ON_WATCHLIST` | credit officer or relationship manager or admin | credit officer or admin | yes |
+| `REMOVE_FROM_WATCHLIST` | credit officer or relationship manager or admin | credit officer or admin | yes |
+| `CREATE_TASK` | credit officer or relationship manager or admin | relationship manager or admin | no |
+
+**Writes without approval**
+
+None.
+
+**Known limitations**
+
+- Writes only the rationale; the outcome comes from the person or a fixed rule.
+- If the model call fails no proposal is made; the request stays in the audit trail and can be sent again.
+- Names in a free-text note that the system does not know are not masked.
+
+### LLM tasks
+
+#### `proposal.rationale`
+
+Set out the evidence for a change a person asked for, for the second person who reviews it.
+
+| | |
+|---|---|
+| Prompt | `proposal.rationale` version 1 |
+| Prompt SHA-256 | `a9f6c167f87b3ca37a08ecc50b7984d2f3acfb99fc7fdae18fd443d34cbeb1b1` |
+| Data sent to the model | `action`; `company` (`id`, `name`); `items` (`id`, `kind`, `label`, `value`, `date`); `note` |
+| Pseudonymised | yes: `items[].person`, `people[]` |
+| Guards | `pseudonymisation` (blocks), `citation_check` (blocks), `number_grounding` (warns) |
 | Mock answer | yes |
 
 ## Follow-up suggester (demo) (`demo_followup`)

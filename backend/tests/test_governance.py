@@ -1,17 +1,20 @@
 """Override and rejection analytics (SPEC 4.1, rule 13): the field-level diff, the statistics,
 failure classification, the aggregation over seeded rows, the role restriction and the window."""
 
+import dataclasses
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete, event
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agents.runtime import ORPHANED_ITEM_NOTE
 from app.core.config import Settings, get_settings
 from app.db.seed import sid
 from app.db.session import get_engine
@@ -22,6 +25,7 @@ from app.services import audit
 from app.services.governance import (
     ApprovalRow,
     RunRow,
+    closed_without_decision,
     compute,
     failure_kind,
     field_pattern,
@@ -70,7 +74,15 @@ def test_cam_sections_are_diffed_by_key_and_locked_fields_are_ignored() -> None:
     ]
 
 
-def test_positional_lists_missing_keys_and_added_items() -> None:
+def test_positional_lists_missing_keys_and_added_items(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The owners are locked for real (the register takes what the document declared), so unlock
+    # them here to exercise the positional diff of a list of objects.
+    from app.agents.actions import LOCKED_FIELDS
+
+    locked = LOCKED_FIELDS[ActionType.UPDATE_KYB_RECORD]
+    monkeypatch.setitem(
+        LOCKED_FIELDS, ActionType.UPDATE_KYB_RECORD, tuple(f for f in locked if f != "owners")
+    )
     proposed = {
         "company_id": "c1",
         "document_id": "x",
@@ -94,6 +106,8 @@ def test_positional_lists_missing_keys_and_added_items() -> None:
         ("owners[2]", None, {"full_name": "C", "ownership_pct": "10.00"}),
     ]
     assert [field_pattern(e.path) for e in edits] == ["owners[].ownership_pct", "owners[]"]
+    monkeypatch.undo()
+    assert payload_edits(ActionType.UPDATE_KYB_RECORD, proposed, edited) == []
     assert field_pattern("sections[risks].body") == "sections[risks].body"
 
 
@@ -298,6 +312,56 @@ def test_compute_counts_rates_times_fields_failures_and_usage() -> None:
         (ActionType.SUBMIT_CAM, "risk_grade", 1),
     ]
     assert out.cost_per_1k_tokens == Decimal("0.50") and out.window_days == 30
+
+
+def test_items_closed_because_their_run_failed_are_not_rejections() -> None:
+    """`close_orphaned_items` closes a failed run's PENDING item as REJECTED with no reviewer. No
+    person decided it, so it counts apart and stays out of decided, the rates and the times."""
+    run = RunRow(uuid.uuid4(), "proposal_drafter", AgentRunStatus.FAILED, [])
+    action = ActionType.CLEAR_KYB_FLAG
+    orphan = _approval(run, ApprovalStatus.REJECTED, 600, action=action)
+    orphan = dataclasses.replace(orphan, closed_without_decision=True)
+    out = compute([run], [orphan], warnings_by_run={}, acknowledged=set(), cost_per_1k=None)
+    for d in (out.decisions, out.agents[0].decisions, out.actions[0]):
+        assert (d.proposed, d.rejected, d.decided, d.closed_without_decision) == (1, 0, 0, 1)
+        assert d.rejection_rate_pct is None and d.override_rate_pct is None
+        assert d.median_decision_seconds is None
+
+    # Beside a reviewer's rejection, only that one counts.
+    rejected = _approval(run, ApprovalStatus.REJECTED, 10, action=action)
+    out = compute(
+        [run], [orphan, rejected], warnings_by_run={}, acknowledged=set(), cost_per_1k=None
+    )
+    d = out.decisions
+    assert (d.proposed, d.rejected, d.decided, d.closed_without_decision) == (2, 1, 1, 1)
+    assert d.median_decision_seconds == 10 * 60
+
+
+def test_an_approval_never_applied_is_counted_apart_from_clean_approvals() -> None:
+    """Approved, but the run failed before the change was made (`approval.apply_failed`): it
+    doesn't lift the approval rate and is counted on its own."""
+    run = RunRow(uuid.uuid4(), "proposal_drafter", AgentRunStatus.FAILED, [])
+    action = ActionType.REQUEST_COVENANT_WAIVER
+    lost = dataclasses.replace(
+        _approval(run, ApprovalStatus.APPROVED, 600, action=action), apply_failed=True
+    )
+    rejected = _approval(run, ApprovalStatus.REJECTED, 10, action=action)
+    out = compute([run], [lost, rejected], warnings_by_run={}, acknowledged=set(), cost_per_1k=None)
+    for d in (out.decisions, out.agents[0].decisions, out.actions[0]):
+        assert (d.proposed, d.approved, d.rejected, d.decided) == (2, 0, 1, 1)
+        assert d.approved_not_applied == 1
+        assert d.approval_rate_pct == 0 and d.median_decision_seconds == 10 * 60
+
+
+def test_only_a_system_closure_is_closed_without_a_decision() -> None:
+    def item(status: ApprovalStatus, reviewer: uuid.UUID | None, note: str | None) -> Any:
+        return cast(Any, SimpleNamespace(status=status, reviewer_id=reviewer, review_note=note))
+
+    person = uuid.uuid4()
+    assert closed_without_decision(item(ApprovalStatus.REJECTED, None, ORPHANED_ITEM_NOTE))
+    assert not closed_without_decision(item(ApprovalStatus.REJECTED, person, ORPHANED_ITEM_NOTE))
+    assert not closed_without_decision(item(ApprovalStatus.REJECTED, person, "Not needed"))
+    assert not closed_without_decision(item(ApprovalStatus.PENDING, None, None))
 
 
 def test_failed_calls_without_ms_or_tokens_stay_out_of_the_averages() -> None:

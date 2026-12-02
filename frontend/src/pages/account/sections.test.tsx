@@ -16,7 +16,7 @@ const ACCOUNT: AccountDetail = {
   id: 'c1', legal_name: 'Falcon Light Steel Fabrication LLC', trading_name: 'Falcon Steel', cr_number: 'AE-123',
   country: 'AE', industry: 'Manufacturing', tier: 'MEDIUM', annual_turnover: '30000000.00', currency: 'AED',
   risk_rating: 7, kyb_status: 'VERIFIED', kyb_next_review: null, rm_id: 'u1', rm_name: 'Layla Rahman',
-  ubo_threshold_pct: '25.00', owners: [], contacts: [],
+  ubo_threshold_pct: '25.00', owners: [], contacts: [], watch_status: 'STANDARD',
 }
 
 function doc(fileName: string, expiryDate: string) {
@@ -167,6 +167,51 @@ describe('OverviewTab', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Create deal' }))
     const row = (await screen.findByText('New')).closest('li')!
     expect(row).toHaveTextContent('Trade finance (LC)')
+  })
+
+  it('keeps the reviews card after the only review is recorded, so focus lands on its heading', async () => {
+    const review = {
+      kind: 'ANNUAL_REVIEW', company_id: ACCOUNT.id, company_name: 'Falcon Steel', currency: 'AED', facility_id: null,
+      product: null, sanctioned_limit: null, due_date: '2026-11-22', days_left: -10,
+      subject_key: 'review:c1:2026-11-22', proposal_state: 'NOT_PROPOSED', proposed_on: null, approval_id: null,
+      open_renewal_deal_id: null, can_propose_task: false, can_start_renewal_deal: false, can_record_review: true,
+    } as const
+    const due: AccountDetail = { ...ACCOUNT, reviews_due: [review] }
+    vi.stubGlobal('fetch', vi.fn(async (req: Request) => {
+      const url = new URL(req.url)
+      if (url.pathname === `/api/accounts/${ACCOUNT.id}/credit-review`) return json(200, { ...ACCOUNT, reviews_due: [] })
+      if (url.pathname === '/api/deals') return json(200, [])
+      if (url.pathname === `/api/accounts/${ACCOUNT.id}/tasks`) return json(200, [])
+      return json(404, { detail: 'not mocked' })
+    }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(meKey, { id: 'u3', email: 'credit@demo.local', full_name: 'Test User', role: 'CREDIT_OFFICER', branch: null })
+    const tree = (account: AccountDetail) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter>
+          <OverviewTab account={account} />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+    const { rerender } = render(tree(due))
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'Record annual review' }))
+    const dialog = screen.getByRole('dialog', { name: 'Record the annual credit review' })
+    await user.type(within(dialog).getByLabelText('What the review covered'), 'Financials and covenants reviewed for the year.')
+    await user.click(within(dialog).getByRole('button', { name: 'Record review' }))
+    await vi.waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'Record annual review' })).toHaveFocus()
+    // The account refetch comes back with nothing due: the card stays and takes the focus.
+    rerender(tree({ ...due, reviews_due: [] }))
+    const heading = screen.getByRole('heading', { name: 'Reviews and renewals due' })
+    expect(screen.getByText('Nothing due in the next few weeks.')).toBeInTheDocument()
+    await vi.waitFor(() => expect(heading).toHaveFocus())
+  })
+
+  it('shows no reviews card on an account with nothing due', async () => {
+    renderOverview('RM')
+    expect(await screen.findByText('No deals for this account')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Reviews and renewals due' })).not.toBeInTheDocument()
   })
 
   it('offers a credit officer tasks but not deals, as the server does', async () => {

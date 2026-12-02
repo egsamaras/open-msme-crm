@@ -6,7 +6,16 @@ from collections.abc import Iterable
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Company, Deal, Document, EarlyWarningSignal, Facility, FinancialSnapshot
+from app.models import (
+    Collateral,
+    Company,
+    CovenantTest,
+    Deal,
+    Document,
+    EarlyWarningSignal,
+    Facility,
+    FinancialSnapshot,
+)
 from app.models.enums import PRODUCT_LABEL
 from app.schemas.agents import CitedRecord
 
@@ -43,9 +52,32 @@ async def describe_records(session: AsyncSession, ids: Iterable[uuid.UUID]) -> l
             label=f"{name} · {s.period_end.strftime('%b %Y')}",
             href=f"/accounts/{s.company_id}",
         )
+    for t, f, name in await session.execute(
+        select(CovenantTest, Facility, Company.trading_name)
+        .join(Facility, Facility.id == CovenantTest.facility_id)
+        .join(Company, Company.id == Facility.company_id)
+        .where(CovenantTest.id.in_(wanted))
+    ):
+        out[t.id] = CitedRecord(
+            id=t.id,
+            kind="Covenant test",
+            label=f"{name} · {t.metric} test {t.test_date.isoformat()}",
+            href=f"/accounts/{f.company_id}?tab=facilities",
+        )
     for d in await session.scalars(select(Document).where(Document.id.in_(wanted))):
         out[d.id] = CitedRecord(
             id=d.id, kind="Document", label=d.file_name, href=f"/accounts/{d.company_id}"
+        )
+    for item, name in await session.execute(
+        select(Collateral, Company.trading_name)
+        .join(Company, Company.id == Collateral.company_id)
+        .where(Collateral.id.in_(wanted))
+    ):
+        out[item.id] = CitedRecord(
+            id=item.id,
+            kind="Security",
+            label=f"{name} · {item.description}",
+            href=f"/accounts/{item.company_id}?tab=security",
         )
     for deal in await session.scalars(select(Deal).where(Deal.id.in_(wanted))):
         out[deal.id] = CitedRecord(id=deal.id, kind="Deal", label=deal.title, href="/deals")

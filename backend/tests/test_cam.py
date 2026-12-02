@@ -10,8 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graphs import cam
 from app.db.seed import sid
-from app.models import AuditEvent, Deal, Document, FinancialSnapshot, Task
-from app.models.enums import DealStage, DocumentType, PeriodType, Product
+from app.models import (
+    AuditEvent,
+    Collateral,
+    Deal,
+    Document,
+    Facility,
+    FinancialSnapshot,
+    Task,
+)
+from app.models.enums import CollateralType, DealStage, DocumentType, PeriodType, Product
 from app.services import audit
 from app.services import financial_math as fm
 from tests.conftest import assert_guards_passed, login
@@ -116,7 +124,51 @@ async def test_memo_is_drafted_from_computed_ratios_and_waits_for_credit(
     analysis = next(s["body"] for s in result["sections"] if s["key"] == "financial_analysis")
     assert str(expected) in analysis
     assert result["benchmark"]["industry"] == "Wholesale and retail trade"
-    assert {r["kind"] for r in run["cited_records"]} >= {"Deal", "Account", "Financial snapshot"}
+
+    # Security: Gulf Spice holds an assignment of receivables (50% haircut) and a personal
+    # guarantee (100%), so only the receivables count, and nothing counts as tangible cover but
+    # the receivables. Recomputed here from the rows and the facility limits.
+    items = list(
+        await session.scalars(select(Collateral).where(Collateral.company_id == deal.company_id))
+    )
+    assert {i.collateral_type for i in items} == {
+        CollateralType.ASSIGNMENT_OF_RECEIVABLES,
+        CollateralType.PERSONAL_GUARANTEE,
+    }
+    receivables = next(
+        i for i in items if i.collateral_type == CollateralType.ASSIGNMENT_OF_RECEIVABLES
+    )
+    limits = sum(
+        (
+            f.sanctioned_limit
+            for f in await session.scalars(
+                select(Facility).where(Facility.company_id == deal.company_id)
+            )
+        ),
+        Decimal(0),
+    )
+    lendable = fm.lendable_value(receivables.market_value, Decimal(50))
+    assert result["ratios"]["security_coverage_pct"] == str(
+        fm.security_coverage_pct([lendable], limits)
+    )
+    assert result["ratios"]["tangible_coverage_pct"] == result["ratios"]["security_coverage_pct"]
+    assert result["ratios"]["pro_forma_coverage_pct"] == str(
+        fm.security_coverage_pct([lendable], limits + deal.requested_amount)
+    )
+    assert result["ratios"]["ltv_pct"] is None  # no real estate
+    structure = next(s["body"] for s in result["sections"] if s["key"] == "facility_structure")
+    assert result["ratios"]["pro_forma_coverage_pct"] in structure
+    assert "personal guarantee" in structure
+    # Guarantor names never reach the model.
+    llm = next(e for e in run["trace"] if e["type"] == "llm")
+    guarantor = next(i.guarantor_name for i in items if i.guarantor_name)
+    assert guarantor is not None and guarantor not in llm["prompt"]
+    assert {r["kind"] for r in run["cited_records"]} >= {
+        "Deal",
+        "Account",
+        "Financial snapshot",
+        "Security",
+    }
     assert_guards_passed(run, "pseudonymisation", "number_grounding")
 
     item = await _approval(client, run["id"])
@@ -237,6 +289,59 @@ async def test_four_eyes_and_a_deal_moved_while_waiting(
     await session.commit()
 
 
+async def test_the_amount_stays_as_the_memo_appraised_it_while_the_memo_waits(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """The memo's ratios and grade are worked out on the amount asked for when it was drafted,
+    so that amount can't change while the memo waits; one changed anyway (a race) blocks the
+    approval and the applier skips it."""
+    from app.agents.actions import ACTIONS
+    from app.models import ApprovalItem
+    from app.models.enums import ActionType
+
+    r = await _start(client, GOLDEN_DEAL, "admin@demo.local")
+    assert r.status_code == 202, r.text
+    item = await _approval(client, r.json()["id"])
+    deal = await session.get(Deal, GOLDEN_DEAL)
+    assert deal is not None
+    asked = deal.requested_amount
+    assert Decimal(item["proposed_payload"]["requested_amount"]) == asked
+
+    url = f"/api/deals/{GOLDEN_DEAL}"
+    r = await client.patch(url, json={"requested_amount": str(asked * 2)})
+    assert r.status_code == 409 and "credit memo" in r.json()["detail"], r.text
+    assert (await client.patch(url, json={"requested_amount": str(asked)})).status_code == 200
+
+    # Changed anyway (the memo was drafted from a read taken before the change committed).
+    deal.requested_amount = asked * 2
+    await session.commit()
+    await login(client, "credit@demo.local")
+    card = (await client.get(f"/api/approvals/{item['id']}")).json()
+    assert card["approve_blocker"].startswith("The amount asked for changed from")
+    resolve = f"/api/approvals/{item['id']}/resolve"
+    assert (await client.post(resolve, json={"decision": "APPROVE"})).status_code == 409
+    # The reviewer can't edit the appraised amount to match.
+    edited = {**item["proposed_payload"], "requested_amount": str(asked * 2)}
+    r = await client.post(resolve, json={"decision": "APPROVE", "payload": edited})
+    assert r.status_code in (409, 422)
+    schema, apply = ACTIONS[ActionType.SUBMIT_CAM]
+    stored = await session.get(ApprovalItem, uuid.UUID(item["id"]))
+    assert stored is not None
+    out = await apply(session, stored, schema.model_validate(stored.proposed_payload))
+    assert out["skipped"].startswith("The amount asked for changed from")
+    await session.rollback()
+
+    deal = await session.get(Deal, GOLDEN_DEAL)
+    assert deal is not None
+    deal.requested_amount = asked
+    await session.commit()
+    r = await client.post(resolve, json={"decision": "REJECT", "note": "Amount moved; redraft"})
+    assert r.status_code == 200, r.text
+    session.expire_all()
+    deal = await session.get(Deal, GOLDEN_DEAL)
+    assert deal is not None and deal.stage == DealStage.CREDIT_UNDERWRITING
+
+
 async def test_memo_facts_use_the_licence_in_force_and_note_a_renewal(
     client: AsyncClient, session: AsyncSession
 ) -> None:
@@ -290,6 +395,7 @@ def test_a_newer_upload_may_be_cited() -> None:
         "facilities": [],
         "snapshots": [],
         "open_signals": [],
+        "collateral": [],
         "documents": [
             {
                 "id": str(in_force),
@@ -307,3 +413,122 @@ def test_a_newer_upload_may_be_cited() -> None:
     }
     allowed = cam._allowed(facts)
     assert {in_force, renewal} <= allowed
+
+
+def _renewal_facts(renews: str | None, utilized: str = "300000.00") -> dict[str, Any]:
+    """Facts for a 500,000 term loan deal on an account whose one facility is that term loan
+    (limit 500,000), secured by 500,000 of cash margin."""
+    facility_id = "00000000-0000-0000-0000-00000000f001"
+    snapshot = {
+        "id": "00000000-0000-0000-0000-00000000a001",
+        "period_end": "2026-11-30",
+        "revenue": "200000.00",
+        "ebitda": "40000.00",
+        "interest_expense": "2000.00",
+        "principal_repayment": "8000.00",
+        "total_debt": "300000.00",
+        "total_equity": "600000.00",
+        "current_assets": "400000.00",
+        "current_liabilities": "200000.00",
+        "avg_bank_balance": "50000.00",
+        "bounced_cheques": 0,
+    }
+    return {
+        "deal": {
+            "id": "00000000-0000-0000-0000-00000000d001",
+            "title": "Term loan renewal",
+            "product": "TERM_LOAN",
+            "requested_amount": "500000.00",
+            "stage": "UNDERWRITING",
+            "renews_facility_id": facility_id if renews == "self" else renews,
+        },
+        "facilities": [
+            {
+                "id": facility_id,
+                "product": "TERM_LOAN",
+                "limit": "500000.00",
+                "utilized": utilized,
+                "utilization_pct": None,
+                "covenants": [],
+            }
+        ],
+        "snapshots": [snapshot, snapshot, snapshot],
+        "collateral": [
+            {
+                "id": "00000000-0000-0000-0000-00000000c001",
+                "type": "CASH_MARGIN",
+                "facility_id": None,
+                "market_value": "500000.00",
+                "valuation_date": None,
+                "charge_registered": True,
+                "valuation_stale": False,
+            }
+        ],
+    }
+
+
+def test_a_renewal_memo_replaces_the_renewed_facility_rather_than_adding_to_it() -> None:
+    new = cam.compute_ratios(_renewal_facts(None))
+    renewal = cam.compute_ratios(_renewal_facts("self"))
+    # New money: 500,000 more exposure and a full 500,000 of new debt service.
+    assert new["ratios"]["pro_forma_coverage_pct"] == "50.00"
+    assert "renewal_basis" not in new["assumptions"]
+    # A renewal at the same limit: exposure stays 500,000; only the 200,000 between the drawn
+    # balance and the limit is added to debt and service.
+    assert renewal["ratios"]["pro_forma_coverage_pct"] == "100.00"
+    step = fm.monthly_debt_service(Decimal("200000.00"), Decimal("7.50"), 60)
+    assert renewal["ratios"]["new_monthly_debt_service"] == str(step)
+    assert renewal["ratios"]["dscr_pro_forma"] == str(
+        fm.pro_forma_dscr(Decimal("40000.00"), Decimal("2000.00"), Decimal("8000.00"), step)
+    )
+    assert renewal["ratios"]["debt_to_ebitda_pro_forma"] == str(
+        fm.debt_to_ebitda(Decimal("500000.00"), Decimal("480000.00"))
+    )
+    assert Decimal(renewal["ratios"]["dscr_pro_forma"]) > Decimal(new["ratios"]["dscr_pro_forma"])
+    assert renewal["risk_grade"] <= new["risk_grade"]
+    assert "renewal" in renewal["assumptions"]["renewal_basis"]
+    # Drawn to the limit already: nothing is added at all.
+    full = cam.compute_ratios(_renewal_facts("self", utilized="500000.00"))
+    assert full["ratios"]["new_monthly_debt_service"] == "0.00"
+    assert full["ratios"]["dscr_pro_forma"] == full["ratios"]["dscr_current"]
+    # A renewal of a facility no longer on the account is treated as new money.
+    gone = cam.compute_ratios(_renewal_facts(str(uuid.uuid4())))
+    assert gone["ratios"] == new["ratios"]
+
+
+def test_a_new_non_funded_line_counts_in_the_pro_forma_security_cover() -> None:
+    facts = _renewal_facts(None)
+    facts["deal"]["product"] = "LETTER_OF_GUARANTEE"
+    out = cam.compute_ratios(facts)
+    # Existing limits count at 100% whether funded or not, so the new guarantee does too:
+    # 500,000 of lendable security over 1,000,000 of limits, not the current 100%.
+    assert out["ratios"]["security_coverage_pct"] == "100.00"
+    assert out["ratios"]["pro_forma_coverage_pct"] == "50.00"
+    # It still adds no debt and no debt service.
+    assert out["ratios"]["new_monthly_debt_service"] == "0.00"
+    assert out["ratios"]["dscr_pro_forma"] == out["ratios"]["dscr_current"]
+
+
+def test_a_renewal_memo_reports_ltv_on_the_renewed_limit_as_well_as_current_limits() -> None:
+    facts = _renewal_facts("self")
+    facts["deal"]["requested_amount"] = "900000.00"
+    facts["collateral"].append(
+        {
+            "id": "00000000-0000-0000-0000-00000000c002",
+            "type": "REAL_ESTATE",
+            "facility_id": facts["facilities"][0]["id"],
+            "market_value": "1000000.00",
+            "valuation_date": "2026-06-30",
+            "charge_registered": True,
+            "valuation_stale": False,
+        }
+    )
+    out = cam.compute_ratios(facts)
+    assert out["ratios"]["ltv_pct"] == "50.00"  # 500,000 on current limits
+    assert out["ratios"]["pro_forma_ltv_pct"] == "90.00"  # the renewed 900,000
+    line = cam._security_line(out["security"], "AED")
+    assert "50.00% on current limits and 90.00% with this facility" in line
+    # Without real estate there is no LTV sentence at all.
+    plain = cam.compute_ratios(_renewal_facts("self"))
+    assert plain["ratios"]["pro_forma_ltv_pct"] is None
+    assert "Loan to value" not in cam._security_line(plain["security"], "AED")

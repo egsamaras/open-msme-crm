@@ -1,0 +1,16 @@
+{
+  "name": "Fictional test list",
+  "note": "Invented for the Open MSME CRM demo. Every name here is made up and every entry is marked fictional. This is not a real sanctions or PEP list and must never be used as one.",
+  "entries": [
+    {"id": "FTL-S-001", "list": "SANCTIONS", "name": "Yousef Darweesh", "aliases": ["Youssef Darwich"], "country": "BH", "fictional": true},
+    {"id": "FTL-S-002", "list": "SANCTIONS", "name": "Corvan Mehdali", "aliases": ["Korvan Mehdaly"], "country": "AE", "fictional": true},
+    {"id": "FTL-S-003", "list": "SANCTIONS", "name": "Mohammed Qassil Telmisani", "aliases": ["Muhammad Telmisani"], "country": null, "fictional": true},
+    {"id": "FTL-S-004", "list": "SANCTIONS", "name": "Abdel Qorrah bin Sawwaf", "aliases": ["Abdul Qorra Al-Sawwaf"], "country": "KW", "fictional": true},
+    {"id": "FTL-S-005", "list": "SANCTIONS", "name": "Nadreen Ostavi Holdings", "aliases": [], "country": null, "fictional": true},
+    {"id": "FTL-P-001", "list": "PEP", "name": "Lumaya Faranqis", "aliases": ["Loumaya Faranquis"], "country": "OM", "fictional": true},
+    {"id": "FTL-P-002", "list": "PEP", "name": "Zubaid Haltoumi", "aliases": [], "country": "QA", "fictional": true},
+    {"id": "FTL-P-003", "list": "PEP", "name": "Ishaqra el Wardani", "aliases": ["Ishaqra Wardany"], "country": "SA", "fictional": true},
+    {"id": "FTL-P-004", "list": "PEP", "name": "Marwen Teskouri", "aliases": [], "country": "BH", "fictional": true},
+    {"id": "FTL-P-005", "list": "PEP", "name": "Ghaliyah Bint Ressam", "aliases": ["Ghalia Ressam"], "country": "KW", "fictional": true}
+  ]
+}

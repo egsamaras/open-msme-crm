@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.enums import KybStatus, MsmeTier, Role
+from app.models.enums import KybStatus, MsmeTier, Role, WatchStatus
 
 
 class OrmModel(BaseModel):
@@ -83,6 +83,8 @@ class AccountListItem(OrmModel):
     total_utilized: Decimal
     open_ews: int
     next_doc_expiry: date | None = None
+    watch_status: WatchStatus = WatchStatus.STANDARD
+    watch_review_date: date | None = None
 
 
 class AuditChainOut(BaseModel):

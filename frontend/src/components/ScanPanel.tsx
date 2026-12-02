@@ -11,6 +11,13 @@ import { Badge, Card } from '@/components/ui'
 import { RUN_TONE } from '@/lib/agents'
 import { titleCase } from '@/lib/format'
 
+function childLabel(c: { agent_name: string; status: string }) {
+  if (c.status === 'AWAITING_APPROVAL') return 'Waiting for approval'
+  // A watchlist proposal that completes without waiting skipped: its premise no longer held.
+  if (c.agent_name === 'proposal' && c.status === 'COMPLETED') return 'Nothing proposed'
+  return titleCase(c.status)
+}
+
 /** "Run portfolio scan" with live progress: the rules pass, then one review per flagged company. */
 export function ScanPanel({ compact = false }: { compact?: boolean }) {
   const qc = useQueryClient()
@@ -24,9 +31,13 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
   const parent = useAgentRun(parentDone ? runId : null)
   const children = useChildRuns(parentDone ? runId : null)
   const result = parent.data?.result as
-    | { signals_found?: number; new_signals?: number; raised_to_high?: number }
+    | { signals_found?: number; new_signals?: number; raised_to_high?: number; watchlist_proposals?: unknown[] }
     | null
     | undefined
+  // A queued watchlist child re-checks its premise when it runs and may skip (COMPLETED, nothing
+  // proposed), so count only the children that actually reached an approval card.
+  const watchlistQueued = result?.watchlist_proposals?.length ?? 0
+  const watchlist = children.data?.filter((c) => c.agent_name === 'proposal' && c.status === 'AWAITING_APPROVAL').length ?? 0
   const raised = result?.raised_to_high ?? 0
   const stillRunning = status === 'RUNNING' || (children.data?.some((c) => c.status === 'RUNNING') ?? false)
   const settled = parentDone && children.isSuccess && !stillRunning
@@ -81,12 +92,27 @@ export function ScanPanel({ compact = false }: { compact?: boolean }) {
               {result.new_signals === 0 && raised === 0 && ' Nothing new to review.'}
             </p>
           )}
+          {parentDone && !settled && watchlistQueued > 0 && (
+            <p className="text-sm text-slate-700">
+              Checking {watchlistQueued} watchlist move{watchlistQueued === 1 ? '' : 's'} after the reviews…
+            </p>
+          )}
+          {settled && watchlist > 0 && (
+            <p className="text-sm text-slate-700">
+              {watchlist} watchlist proposal{watchlist === 1 ? '' : 's'} for a credit officer to approve.
+            </p>
+          )}
           {children.data && children.data.length > 0 && (
             <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 text-sm">
               {children.data.map((c) => (
                 <li key={c.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                  <Link to={`/accounts/${c.company_id}`} className="hover:underline">{c.company_name}</Link>
-                  <Badge tone={RUN_TONE[c.status]}>{c.status === 'AWAITING_APPROVAL' ? 'Waiting for approval' : titleCase(c.status)}</Badge>
+                  <span>
+                    <Link to={`/accounts/${c.company_id}`} className="hover:underline">{c.company_name}</Link>
+                    <span className="ml-2 text-xs text-slate-500">{c.agent_name === 'proposal' ? 'Watchlist proposal' : 'Review'}</span>
+                  </span>
+                  <Badge tone={c.agent_name === 'proposal' && c.status === 'COMPLETED' ? 'neutral' : RUN_TONE[c.status]}>
+                    {childLabel(c)}
+                  </Badge>
                 </li>
               ))}
             </ul>

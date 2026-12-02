@@ -35,6 +35,17 @@
             "title": "Industry",
             "type": "string"
           },
+          "kyb_clear_target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KybStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where clearing the KYB flag would take the account now; null unless FLAGGED"
+          },
           "kyb_next_review": {
             "anyOf": [
               {
@@ -54,11 +65,39 @@
             "title": "Legal Name",
             "type": "string"
           },
+          "next_credit_review": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Credit Review"
+          },
+          "open_proposals": {
+            "description": "Changes people asked for on this account that are still being drafted or waiting for approval",
+            "items": {
+              "$ref": "#/components/schemas/OpenProposalOut"
+            },
+            "title": "Open Proposals",
+            "type": "array"
+          },
           "owners": {
             "items": {
               "$ref": "#/components/schemas/OwnerOut"
             },
             "title": "Owners",
+            "type": "array"
+          },
+          "reviews_due": {
+            "description": "Facility renewals and the annual review due soon",
+            "items": {
+              "$ref": "#/components/schemas/ReviewDueOut"
+            },
+            "title": "Reviews Due",
             "type": "array"
           },
           "risk_rating": {
@@ -105,6 +144,53 @@
           "ubo_threshold_pct": {
             "title": "Ubo Threshold Pct",
             "type": "string"
+          },
+          "watch_exit_blockers": {
+            "description": "Why the account can't come off the watchlist now; empty when it can or when it is not on the list",
+            "items": {
+              "type": "string"
+            },
+            "title": "Watch Exit Blockers",
+            "type": "array"
+          },
+          "watch_plan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watch Plan"
+          },
+          "watch_review_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watch Review Date"
+          },
+          "watch_since": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watch Since"
+          },
+          "watch_status": {
+            "$ref": "#/components/schemas/WatchStatus",
+            "default": "STANDARD"
           }
         },
         "required": [
@@ -227,6 +313,22 @@
               }
             ],
             "title": "Trading Name"
+          },
+          "watch_review_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watch Review Date"
+          },
+          "watch_status": {
+            "$ref": "#/components/schemas/WatchStatus",
+            "default": "STANDARD"
           }
         },
         "required": [
@@ -272,6 +374,18 @@
             "title": "Approved",
             "type": "integer"
           },
+          "approved_not_applied": {
+            "default": 0,
+            "description": "Approved by a reviewer, but the run failed before the change was made, so nothing was applied (the card says to ask again). Counted apart: they stay out of approved, edited, decided, the rates and the decision times",
+            "title": "Approved Not Applied",
+            "type": "integer"
+          },
+          "closed_without_decision": {
+            "default": 0,
+            "description": "Closed by the system because the run that proposed them stopped before it could wait for a decision (a crash or restart). No person decided them, so they are not rejections: they stay out of decided, the rates and the decision times",
+            "title": "Closed Without Decision",
+            "type": "integer"
+          },
           "decided": {
             "description": "approved + edited + rejected",
             "title": "Decided",
@@ -293,6 +407,12 @@
             "description": "Edited, then approved",
             "title": "Edited",
             "type": "integer"
+          },
+          "human_initiated": {
+            "default": false,
+            "description": "A person asks for this action and an agent only drafts the rationale, so its approved-as-drafted rate says nothing about an agent's judgement",
+            "title": "Human Initiated",
+            "type": "boolean"
           },
           "median_decision_seconds": {
             "anyOf": [
@@ -340,6 +460,7 @@
             "type": "integer"
           },
           "rejected": {
+            "description": "Rejected by a reviewer",
             "title": "Rejected",
             "type": "integer"
           },
@@ -381,7 +502,12 @@
           "ESCALATE_EWS",
           "SUBMIT_CAM",
           "FLAG_KYB",
-          "UPDATE_KYB_RECORD"
+          "UPDATE_KYB_RECORD",
+          "CLEAR_KYB_FLAG",
+          "RESOLVE_SCREENING_HIT",
+          "REQUEST_COVENANT_WAIVER",
+          "PLACE_ON_WATCHLIST",
+          "REMOVE_FROM_WATCHLIST"
         ],
         "title": "ActionType",
         "type": "string"
@@ -1035,6 +1161,18 @@
           "action_type": {
             "$ref": "#/components/schemas/ActionType"
           },
+          "approve_blocker": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why this pending item can't be approved now (it went stale); rejecting still works",
+            "title": "Approve Blocker"
+          },
           "can_review": {
             "title": "Can Review",
             "type": "boolean"
@@ -1137,6 +1275,17 @@
               }
             ],
             "description": "The model and prompt behind the run's latest LLM call; null if it made none"
+          },
+          "origin": {
+            "default": "AGENT",
+            "description": "PERSON: a person asked for it (the proposal graph drafted it); SYSTEM: a scheduled check asked through the proposal graph; AGENT: an agent proposed it",
+            "enum": [
+              "PERSON",
+              "SYSTEM",
+              "AGENT"
+            ],
+            "title": "Origin",
+            "type": "string"
           },
           "outbox_message_id": {
             "anyOf": [
@@ -1414,6 +1563,35 @@
         "title": "Body_upload_document",
         "type": "object"
       },
+      "BookIn": {
+        "properties": {
+          "drop_covenants": {
+            "description": "Renewal deals only: the keys (`DSCR>=1.25`) of the covenants the renewed facility carries now that the decision leaves out or keeps on another test frequency (re-booked from today, so earlier tests, an open breach included, stop counting), confirming it. A renewal that would remove or re-term a covenant not listed here is refused (409)",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Drop Covenants",
+            "type": "array"
+          },
+          "initial_drawdown": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "default": "0",
+            "description": "First utilisation on the new facility; at most the approved amount. Must be 0 for a renewal deal, which keeps the facility's drawn amount",
+            "title": "Initial Drawdown"
+          }
+        },
+        "title": "BookIn",
+        "type": "object"
+      },
       "CamSectionOut": {
         "properties": {
           "body": {
@@ -1535,6 +1713,535 @@
         "title": "CitedRecord",
         "type": "object"
       },
+      "ClearKybFlagIn": {
+        "properties": {
+          "note": {
+            "description": "Why the flag can be cleared, in your words; the reviewer reads it",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "ClearKybFlagIn",
+        "type": "object"
+      },
+      "CollateralIn": {
+        "description": "A new item of security. Its currency is the company's (no FX); a guarantee names its\nguarantor.",
+        "properties": {
+          "charge_registered": {
+            "default": false,
+            "title": "Charge Registered",
+            "type": "boolean"
+          },
+          "collateral_type": {
+            "$ref": "#/components/schemas/CollateralType"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "maxLength": 3,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Must be the company's currency; left out, it is taken as that",
+            "title": "Currency"
+          },
+          "description": {
+            "maxLength": 255,
+            "minLength": 3,
+            "title": "Description",
+            "type": "string"
+          },
+          "facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The facility it secures; none for the whole account",
+            "title": "Facility Id"
+          },
+          "guarantor_name": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guarantor Name"
+          },
+          "market_value": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Market Value"
+          },
+          "valuation_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Date"
+          },
+          "valuer": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuer"
+          }
+        },
+        "required": [
+          "collateral_type",
+          "description",
+          "market_value"
+        ],
+        "title": "CollateralIn",
+        "type": "object"
+      },
+      "CollateralOut": {
+        "properties": {
+          "charge_registered": {
+            "title": "Charge Registered",
+            "type": "boolean"
+          },
+          "collateral_type": {
+            "$ref": "#/components/schemas/CollateralType"
+          },
+          "company_id": {
+            "format": "uuid",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facility Id"
+          },
+          "facility_product": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Product"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "guarantor_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Guarantor Name"
+          },
+          "haircut_pct": {
+            "description": "Illustrative haircut for the type",
+            "title": "Haircut Pct",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "lendable_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "After the haircut; none once released",
+            "title": "Lendable Value"
+          },
+          "market_value": {
+            "title": "Market Value",
+            "type": "string"
+          },
+          "stale": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Severity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "VALUATION_STALE level: MEDIUM past the limit or undated, HIGH past twice it"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CollateralStatus"
+          },
+          "valuation_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Date"
+          },
+          "valuer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuer"
+          }
+        },
+        "required": [
+          "id",
+          "company_id",
+          "facility_id",
+          "facility_product",
+          "collateral_type",
+          "description",
+          "market_value",
+          "currency",
+          "valuation_date",
+          "valuer",
+          "charge_registered",
+          "guarantor_name",
+          "status",
+          "haircut_pct",
+          "lendable_value",
+          "stale"
+        ],
+        "title": "CollateralOut",
+        "type": "object"
+      },
+      "CollateralOverview": {
+        "description": "The account's security and the figures `services/collateral.py` computes from it.",
+        "properties": {
+          "can_edit": {
+            "title": "Can Edit",
+            "type": "boolean"
+          },
+          "coverage_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Pct"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "exposure": {
+            "description": "Sum of the account's sanctioned limits",
+            "title": "Exposure",
+            "type": "string"
+          },
+          "haircut_source": {
+            "title": "Haircut Source",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CollateralOut"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "ltv_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ltv Pct"
+          },
+          "stale_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "title": "Stale Ids",
+            "type": "array"
+          },
+          "tangible_coverage_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tangible Coverage Pct"
+          },
+          "valuation_max_months": {
+            "title": "Valuation Max Months",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "exposure",
+          "coverage_pct",
+          "tangible_coverage_pct",
+          "ltv_pct",
+          "stale_ids",
+          "valuation_max_months",
+          "haircut_source",
+          "can_edit",
+          "items"
+        ],
+        "title": "CollateralOverview",
+        "type": "object"
+      },
+      "CollateralPatch": {
+        "description": "Revalue an item, record its charge, or release it. A new market value for real estate or\nreceivables comes with its valuation date. A released item can't be changed.",
+        "properties": {
+          "charge_registered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Charge Registered"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "market_value": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Market Value"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CollateralStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "valuation_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuation Date"
+          },
+          "valuer": {
+            "anyOf": [
+              {
+                "maxLength": 255,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valuer"
+          }
+        },
+        "title": "CollateralPatch",
+        "type": "object"
+      },
+      "CollateralStatus": {
+        "enum": [
+          "ACTIVE",
+          "RELEASED"
+        ],
+        "title": "CollateralStatus",
+        "type": "string"
+      },
+      "CollateralType": {
+        "enum": [
+          "REAL_ESTATE",
+          "CASH_MARGIN",
+          "ASSIGNMENT_OF_RECEIVABLES",
+          "PERSONAL_GUARANTEE",
+          "CORPORATE_GUARANTEE",
+          "POST_DATED_CHEQUES"
+        ],
+        "title": "CollateralType",
+        "type": "string"
+      },
+      "ConditionMetIn": {
+        "properties": {
+          "note": {
+            "description": "How the condition was met",
+            "maxLength": 1000,
+            "minLength": 3,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "ConditionMetIn",
+        "type": "object"
+      },
+      "ConditionOut": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "met_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Met At"
+          },
+          "met_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Met By Name"
+          },
+          "met_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Met Note"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ConditionStatus"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text",
+          "status",
+          "met_by_name",
+          "met_at",
+          "met_note"
+        ],
+        "title": "ConditionOut",
+        "type": "object"
+      },
+      "ConditionStatus": {
+        "enum": [
+          "OPEN",
+          "MET"
+        ],
+        "title": "ConditionStatus",
+        "type": "string"
+      },
       "ContactOut": {
         "properties": {
           "email": {
@@ -1594,6 +2301,14 @@
         ],
         "title": "ContactOut",
         "type": "object"
+      },
+      "CovenantFrequency": {
+        "enum": [
+          "QUARTERLY",
+          "ANNUAL"
+        ],
+        "title": "CovenantFrequency",
+        "type": "string"
       },
       "CovenantResult": {
         "properties": {
@@ -1655,6 +2370,496 @@
         "title": "CovenantResult",
         "type": "object"
       },
+      "CovenantScheduleItem": {
+        "properties": {
+          "active_waiver": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CovenantWaiverOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The waiver in force today (its window has not ended)"
+          },
+          "covenant_key": {
+            "description": "e.g. DSCR>=1.25",
+            "title": "Covenant Key",
+            "type": "string"
+          },
+          "frequency": {
+            "$ref": "#/components/schemas/CovenantFrequency"
+          },
+          "metric": {
+            "title": "Metric",
+            "type": "string"
+          },
+          "next_test_date": {
+            "format": "date",
+            "title": "Next Test Date",
+            "type": "string"
+          },
+          "open_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenProposalOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A waiver request waiting for approval, if any"
+          },
+          "operator": {
+            "title": "Operator",
+            "type": "string"
+          },
+          "tests": {
+            "description": "Recorded tests, newest first",
+            "items": {
+              "$ref": "#/components/schemas/CovenantTestOut"
+            },
+            "title": "Tests",
+            "type": "array"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "string"
+          }
+        },
+        "required": [
+          "covenant_key",
+          "metric",
+          "operator",
+          "threshold",
+          "frequency",
+          "next_test_date",
+          "tests",
+          "active_waiver",
+          "open_proposal"
+        ],
+        "title": "CovenantScheduleItem",
+        "type": "object"
+      },
+      "CovenantScheduleOut": {
+        "properties": {
+          "can_request_waiver": {
+            "description": "Whether the viewer may ask for a waiver",
+            "title": "Can Request Waiver",
+            "type": "boolean"
+          },
+          "company_id": {
+            "format": "uuid",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "covenants": {
+            "items": {
+              "$ref": "#/components/schemas/CovenantScheduleItem"
+            },
+            "title": "Covenants",
+            "type": "array"
+          },
+          "facility_id": {
+            "format": "uuid",
+            "title": "Facility Id",
+            "type": "string"
+          },
+          "product": {
+            "$ref": "#/components/schemas/Product"
+          },
+          "waiver_max_until": {
+            "description": "The latest end date a waiver may have today",
+            "format": "date",
+            "title": "Waiver Max Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "facility_id",
+          "company_id",
+          "product",
+          "covenants",
+          "can_request_waiver",
+          "waiver_max_until"
+        ],
+        "title": "CovenantScheduleOut",
+        "type": "object"
+      },
+      "CovenantTerm-Input": {
+        "description": "A covenant as decided and booked: the metric and operator are the ones financial_math\ntests, so a booked facility flows into the early-warning covenant rule.",
+        "properties": {
+          "frequency": {
+            "$ref": "#/components/schemas/CovenantFrequency",
+            "default": "QUARTERLY"
+          },
+          "metric": {
+            "enum": [
+              "DSCR",
+              "DEBT_TO_EQUITY",
+              "DEBT_TO_EBITDA",
+              "CURRENT_RATIO"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "operator": {
+            "enum": [
+              ">=",
+              ">",
+              "<=",
+              "<"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "threshold": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Threshold"
+          }
+        },
+        "required": [
+          "metric",
+          "operator",
+          "threshold"
+        ],
+        "title": "CovenantTerm",
+        "type": "object"
+      },
+      "CovenantTerm-Output": {
+        "description": "A covenant as decided and booked: the metric and operator are the ones financial_math\ntests, so a booked facility flows into the early-warning covenant rule.",
+        "properties": {
+          "frequency": {
+            "$ref": "#/components/schemas/CovenantFrequency",
+            "default": "QUARTERLY"
+          },
+          "metric": {
+            "enum": [
+              "DSCR",
+              "DEBT_TO_EQUITY",
+              "DEBT_TO_EBITDA",
+              "CURRENT_RATIO"
+            ],
+            "title": "Metric",
+            "type": "string"
+          },
+          "operator": {
+            "enum": [
+              ">=",
+              ">",
+              "<=",
+              "<"
+            ],
+            "title": "Operator",
+            "type": "string"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "string"
+          }
+        },
+        "required": [
+          "metric",
+          "operator",
+          "threshold"
+        ],
+        "title": "CovenantTerm",
+        "type": "object"
+      },
+      "CovenantTestOut": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "in_force": {
+            "default": true,
+            "description": "False for a test from terms the facility no longer carries (renewed since): history only, no waiver can be asked for it",
+            "title": "In Force",
+            "type": "boolean"
+          },
+          "latest": {
+            "default": false,
+            "description": "The covenant's latest testable test (not NOT_TESTABLE). A waiver can be asked only for this one: it runs from the test's date, so one on an older breach would also waive the later ones",
+            "title": "Latest",
+            "type": "boolean"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CovenantTestStatus"
+          },
+          "test_date": {
+            "format": "date",
+            "title": "Test Date",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ratio over the period; null if not testable",
+            "title": "Value"
+          },
+          "waiver_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiver Id"
+          }
+        },
+        "required": [
+          "id",
+          "test_date",
+          "value",
+          "status",
+          "waiver_id"
+        ],
+        "title": "CovenantTestOut",
+        "type": "object"
+      },
+      "CovenantTestStatus": {
+        "description": "One covenant tested for one period (`app/services/covenants.py`).",
+        "enum": [
+          "PASSED",
+          "BREACHED",
+          "WAIVED",
+          "NOT_TESTABLE"
+        ],
+        "title": "CovenantTestStatus",
+        "type": "string"
+      },
+      "CovenantWaiverIn": {
+        "properties": {
+          "note": {
+            "description": "Why the covenant should be waived, in your words; the reviewer reads it",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          },
+          "valid_until": {
+            "description": "Last day the waiver covers; after today and at most COVENANT_WAIVER_MAX_DAYS ahead. It covers this test and later breached tests of the covenant up to this day.",
+            "format": "date",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "valid_until",
+          "note"
+        ],
+        "title": "CovenantWaiverIn",
+        "type": "object"
+      },
+      "CovenantWaiverOut": {
+        "properties": {
+          "approval_item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Item Id"
+          },
+          "approved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By Name"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "valid_from": {
+            "format": "date",
+            "title": "Valid From",
+            "type": "string"
+          },
+          "valid_until": {
+            "format": "date",
+            "title": "Valid Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "valid_from",
+          "valid_until",
+          "approved_by_name",
+          "approval_item_id",
+          "note"
+        ],
+        "title": "CovenantWaiverOut",
+        "type": "object"
+      },
+      "CreditDecisionOut": {
+        "properties": {
+          "approved_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Amount"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionOut"
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "covenants": {
+            "items": {
+              "$ref": "#/components/schemas/CovenantTerm-Output"
+            },
+            "title": "Covenants",
+            "type": "array"
+          },
+          "decided_at": {
+            "format": "date-time",
+            "title": "Decided At",
+            "type": "string"
+          },
+          "decided_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By Name"
+          },
+          "facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The facility booked from it; null until booked",
+            "title": "Facility Id"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CreditOutcome"
+          },
+          "rate_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Pct"
+          },
+          "tenor_months": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenor Months"
+          }
+        },
+        "required": [
+          "id",
+          "outcome",
+          "approved_amount",
+          "tenor_months",
+          "rate_pct",
+          "covenants",
+          "note",
+          "decided_by_name",
+          "decided_at",
+          "facility_id",
+          "conditions"
+        ],
+        "title": "CreditDecisionOut",
+        "type": "object"
+      },
+      "CreditOutcome": {
+        "description": "What the credit officer decided on a deal in APPROVAL (a person's decision, SPEC 9).",
+        "enum": [
+          "APPROVED",
+          "APPROVED_WITH_CONDITIONS",
+          "DECLINED"
+        ],
+        "title": "CreditOutcome",
+        "type": "string"
+      },
+      "CreditReviewIn": {
+        "properties": {
+          "note": {
+            "description": "What the review covered, in your words",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "CreditReviewIn",
+        "type": "object"
+      },
       "DataCategoryOut": {
         "properties": {
           "fields": {
@@ -1685,6 +2890,22 @@
               "$ref": "#/components/schemas/DealStage"
             },
             "title": "Allowed Stages",
+            "type": "array"
+          },
+          "blockers": {
+            "description": "Why credit can't go forward (the owner screening gate): a credit memo is not approved while an owner at or above the UBO threshold is pending or a hit; owner names only for compliance, credit and admin",
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "booking_blockers": {
+            "description": "Why the approved facility can't be booked yet; empty when it can, or when there is nothing to book",
+            "items": {
+              "type": "string"
+            },
+            "title": "Booking Blockers",
             "type": "array"
           },
           "cam_run_id": {
@@ -1730,6 +2951,14 @@
             "title": "Company Name",
             "type": "string"
           },
+          "covenants_dropped_on_booking": {
+            "description": "Renewal deals only, once approved and not booked: the keys of the facility's covenants the decision leaves out, or keeps on another test frequency. Booking removes them (or re-books them from today, leaving earlier tests and any open breach out of force), so it must list them under `drop_covenants`",
+            "items": {
+              "type": "string"
+            },
+            "title": "Covenants Dropped On Booking",
+            "type": "array"
+          },
           "credit_officer_name": {
             "anyOf": [
               {
@@ -1744,6 +2973,25 @@
           "currency": {
             "title": "Currency",
             "type": "string"
+          },
+          "decision": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CreditDecisionOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The credit officer's decision, once recorded"
+          },
+          "decision_blockers": {
+            "description": "Why you can't record the credit decision now; empty when you can",
+            "items": {
+              "type": "string"
+            },
+            "title": "Decision Blockers",
+            "type": "array"
           },
           "draft_cam": {
             "anyOf": [
@@ -1793,6 +3041,39 @@
           },
           "product": {
             "$ref": "#/components/schemas/Product"
+          },
+          "renewed_covenants": {
+            "description": "Renewal deals only: the covenants the facility being renewed carries now, to start the decision's covenants from",
+            "items": {
+              "$ref": "#/components/schemas/CovenantTerm-Output"
+            },
+            "title": "Renewed Covenants",
+            "type": "array"
+          },
+          "renewed_utilized_amount": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Renewal deals only: the drawn amount of the facility being renewed. A renewal keeps it, so an approved amount below it is refused (409)",
+            "title": "Renewed Utilized Amount"
+          },
+          "renews_facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A renewal deal: booking it updates this facility in place",
+            "title": "Renews Facility Id"
           },
           "requested_amount": {
             "title": "Requested Amount",
@@ -1930,6 +3211,19 @@
           "product": {
             "$ref": "#/components/schemas/Product"
           },
+          "renews_facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A renewal deal: booking it updates this facility in place",
+            "title": "Renews Facility Id"
+          },
           "requested_amount": {
             "title": "Requested Amount",
             "type": "string"
@@ -2028,6 +3322,86 @@
         "title": "DealStage",
         "type": "string"
       },
+      "DecisionIn": {
+        "description": "A credit officer's decision on a deal in APPROVAL. Amount, tenor and rate are required\nunless DECLINED; APPROVED_WITH_CONDITIONS needs at least one condition precedent.",
+        "properties": {
+          "approved_amount": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Amount"
+          },
+          "conditions": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Conditions",
+            "type": "array"
+          },
+          "covenants": {
+            "items": {
+              "$ref": "#/components/schemas/CovenantTerm-Input"
+            },
+            "maxItems": 10,
+            "title": "Covenants",
+            "type": "array"
+          },
+          "note": {
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Note",
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/CreditOutcome"
+          },
+          "rate_pct": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate Pct"
+          },
+          "tenor_months": {
+            "anyOf": [
+              {
+                "maximum": 360.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tenor Months"
+          }
+        },
+        "required": [
+          "outcome",
+          "note"
+        ],
+        "title": "DecisionIn",
+        "type": "object"
+      },
       "DecisionStats": {
         "description": "What people did with the agents' proposals. Rates are percentages of decided items.",
         "properties": {
@@ -2046,6 +3420,18 @@
           "approved": {
             "description": "Approved as proposed",
             "title": "Approved",
+            "type": "integer"
+          },
+          "approved_not_applied": {
+            "default": 0,
+            "description": "Approved by a reviewer, but the run failed before the change was made, so nothing was applied (the card says to ask again). Counted apart: they stay out of approved, edited, decided, the rates and the decision times",
+            "title": "Approved Not Applied",
+            "type": "integer"
+          },
+          "closed_without_decision": {
+            "default": 0,
+            "description": "Closed by the system because the run that proposed them stopped before it could wait for a decision (a crash or restart). No person decided them, so they are not rejections: they stay out of decided, the rates and the decision times",
+            "title": "Closed Without Decision",
             "type": "integer"
           },
           "decided": {
@@ -2116,6 +3502,7 @@
             "type": "integer"
           },
           "rejected": {
+            "description": "Rejected by a reviewer",
             "title": "Rejected",
             "type": "integer"
           },
@@ -2329,6 +3716,10 @@
             "title": "Company Name",
             "type": "string"
           },
+          "company_watch_status": {
+            "$ref": "#/components/schemas/WatchStatus",
+            "default": "STANDARD"
+          },
           "detected_at": {
             "format": "date-time",
             "title": "Detected At",
@@ -2506,7 +3897,8 @@
           "UTILIZATION_SPIKE",
           "DOC_EXPIRY",
           "BOUNCED_CHEQUES",
-          "COVENANT_BREACH"
+          "COVENANT_BREACH",
+          "VALUATION_STALE"
         ],
         "title": "EwsTrigger",
         "type": "string"
@@ -3225,6 +4617,43 @@
         "title": "NewerUpload",
         "type": "object"
       },
+      "OpenProposalOut": {
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/ActionType"
+          },
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null while the rationale is drafted",
+            "title": "Approval Id"
+          },
+          "run_id": {
+            "format": "uuid",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "subject_key": {
+            "title": "Subject Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "subject_key",
+          "run_id",
+          "approval_id"
+        ],
+        "title": "OpenProposalOut",
+        "type": "object"
+      },
       "OutboxMessageOut": {
         "properties": {
           "approval_item_id": {
@@ -3325,8 +4754,15 @@
             "type": "boolean"
           },
           "nationality": {
-            "title": "Nationality",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nationality"
           },
           "ownership_pct": {
             "title": "Ownership Pct",
@@ -3365,6 +4801,413 @@
         "title": "PersonaSwitchIn",
         "type": "object"
       },
+      "PortfolioBreakdown": {
+        "properties": {
+          "dimension": {
+            "enum": [
+              "industry",
+              "country",
+              "product",
+              "structure",
+              "risk_band",
+              "rm",
+              "watch_status"
+            ],
+            "title": "Dimension",
+            "type": "string"
+          },
+          "segments": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioSegment"
+            },
+            "title": "Segments",
+            "type": "array"
+          },
+          "threshold_applies": {
+            "title": "Threshold Applies",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "dimension",
+          "title",
+          "threshold_applies",
+          "segments"
+        ],
+        "title": "PortfolioBreakdown",
+        "type": "object"
+      },
+      "PortfolioFlag": {
+        "properties": {
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "SEGMENT",
+              "OBLIGOR"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "share_pct": {
+            "title": "Share Pct",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "threshold_pct": {
+            "title": "Threshold Pct",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "dimension",
+          "key",
+          "label",
+          "share_pct",
+          "threshold_pct",
+          "text"
+        ],
+        "title": "PortfolioFlag",
+        "type": "object"
+      },
+      "PortfolioObligor": {
+        "properties": {
+          "company_id": {
+            "format": "uuid",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "country": {
+            "title": "Country",
+            "type": "string"
+          },
+          "facilities": {
+            "title": "Facilities",
+            "type": "integer"
+          },
+          "headroom": {
+            "title": "Headroom",
+            "type": "string"
+          },
+          "industry": {
+            "title": "Industry",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "over_limit": {
+            "description": "Share above PORTFOLIO_OBLIGOR_LIMIT_PCT",
+            "title": "Over Limit",
+            "type": "boolean"
+          },
+          "risk_rating": {
+            "title": "Risk Rating",
+            "type": "integer"
+          },
+          "rm_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rm Name"
+          },
+          "sanctioned": {
+            "title": "Sanctioned",
+            "type": "string"
+          },
+          "share_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share Pct"
+          },
+          "utilised": {
+            "title": "Utilised",
+            "type": "string"
+          },
+          "watch_status": {
+            "$ref": "#/components/schemas/WatchStatus"
+          }
+        },
+        "required": [
+          "company_id",
+          "name",
+          "country",
+          "industry",
+          "risk_rating",
+          "watch_status",
+          "rm_name",
+          "facilities",
+          "sanctioned",
+          "utilised",
+          "headroom",
+          "share_pct",
+          "over_limit"
+        ],
+        "title": "PortfolioObligor",
+        "type": "object"
+      },
+      "PortfolioOut": {
+        "description": "Exposure and concentration over the accounts you can see. Descriptive only: the\nthresholds flag a share for attention and block nothing.",
+        "properties": {
+          "breakdowns": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioBreakdown"
+            },
+            "title": "Breakdowns",
+            "type": "array"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "flags": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioFlag"
+            },
+            "title": "Flags",
+            "type": "array"
+          },
+          "fx_illustrative": {
+            "const": true,
+            "default": true,
+            "title": "Fx Illustrative",
+            "type": "boolean"
+          },
+          "fx_note": {
+            "title": "Fx Note",
+            "type": "string"
+          },
+          "fx_source": {
+            "title": "Fx Source",
+            "type": "string"
+          },
+          "obligor_limit_pct": {
+            "title": "Obligor Limit Pct",
+            "type": "string"
+          },
+          "segment_limit_pct": {
+            "title": "Segment Limit Pct",
+            "type": "string"
+          },
+          "top10_share_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Top10 Share Pct"
+          },
+          "top_obligors": {
+            "items": {
+              "$ref": "#/components/schemas/PortfolioObligor"
+            },
+            "title": "Top Obligors",
+            "type": "array"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/PortfolioTotals"
+          },
+          "unconverted_facilities": {
+            "description": "Facilities left out because their currency is not in the FX table",
+            "title": "Unconverted Facilities",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "currency",
+          "fx_note",
+          "fx_source",
+          "segment_limit_pct",
+          "obligor_limit_pct",
+          "totals",
+          "breakdowns",
+          "top_obligors",
+          "top10_share_pct",
+          "flags",
+          "unconverted_facilities"
+        ],
+        "title": "PortfolioOut",
+        "type": "object"
+      },
+      "PortfolioSegment": {
+        "description": "One value of one dimension. Amounts are sanctioned limits and drawn amounts in the\nportfolio currency, converted with the illustrative FX table.",
+        "properties": {
+          "accounts": {
+            "title": "Accounts",
+            "type": "integer"
+          },
+          "facilities": {
+            "title": "Facilities",
+            "type": "integer"
+          },
+          "headroom": {
+            "description": "Sanctioned less drawn; negative when overdrawn",
+            "title": "Headroom",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "over_limit": {
+            "description": "Share above PORTFOLIO_SEGMENT_LIMIT_PCT (industry, country, product only)",
+            "title": "Over Limit",
+            "type": "boolean"
+          },
+          "sanctioned": {
+            "title": "Sanctioned",
+            "type": "string"
+          },
+          "share_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Share of the sanctioned limits you can see",
+            "title": "Share Pct"
+          },
+          "utilisation_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilisation Pct"
+          },
+          "utilised": {
+            "title": "Utilised",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "accounts",
+          "facilities",
+          "sanctioned",
+          "utilised",
+          "headroom",
+          "utilisation_pct",
+          "share_pct",
+          "over_limit"
+        ],
+        "title": "PortfolioSegment",
+        "type": "object"
+      },
+      "PortfolioTotals": {
+        "properties": {
+          "accounts": {
+            "title": "Accounts",
+            "type": "integer"
+          },
+          "currencies": {
+            "description": "The account currencies that were converted",
+            "items": {
+              "type": "string"
+            },
+            "title": "Currencies",
+            "type": "array"
+          },
+          "facilities": {
+            "title": "Facilities",
+            "type": "integer"
+          },
+          "headroom": {
+            "title": "Headroom",
+            "type": "string"
+          },
+          "sanctioned": {
+            "title": "Sanctioned",
+            "type": "string"
+          },
+          "utilisation_pct": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Utilisation Pct"
+          },
+          "utilised": {
+            "title": "Utilised",
+            "type": "string"
+          }
+        },
+        "required": [
+          "accounts",
+          "facilities",
+          "sanctioned",
+          "utilised",
+          "headroom",
+          "utilisation_pct",
+          "currencies"
+        ],
+        "title": "PortfolioTotals",
+        "type": "object"
+      },
+      "PrepTaskIn": {
+        "properties": {
+          "note": {
+            "description": "Why the task is needed now, in your words; the reviewer reads it",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "PrepTaskIn",
+        "type": "object"
+      },
       "Product": {
         "enum": [
           "WORKING_CAPITAL",
@@ -3397,6 +5240,14 @@
             "description": "The approver must not be the person who started the run",
             "title": "Four Eyes",
             "type": "boolean"
+          },
+          "proposer_roles": {
+            "description": "Roles that may ask for it themselves (an RM only on their own accounts); empty if only an agent proposes it",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "title": "Proposer Roles",
+            "type": "array"
           }
         },
         "required": [
@@ -3453,6 +5304,180 @@
           "decision"
         ],
         "title": "ResolveIn",
+        "type": "object"
+      },
+      "ResolveScreeningHitIn": {
+        "properties": {
+          "decision": {
+            "description": "TRUE_MATCH confirms the hit (the account is flagged); FALSE_POSITIVE clears it",
+            "enum": [
+              "TRUE_MATCH",
+              "FALSE_POSITIVE"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "note": {
+            "description": "Why, in your words; the reviewer reads it",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision",
+          "note"
+        ],
+        "title": "ResolveScreeningHitIn",
+        "type": "object"
+      },
+      "ReviewDueOut": {
+        "description": "A facility maturing within RENEWAL_WINDOW_DAYS or an annual credit review within\nCREDIT_REVIEW_WINDOW_DAYS (overdue included). Nothing renews by itself: people ask for a task,\nopen a renewal deal or record the review.",
+        "properties": {
+          "approval_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task approval waiting for a decision, once drafted",
+            "title": "Approval Id"
+          },
+          "can_propose_task": {
+            "title": "Can Propose Task",
+            "type": "boolean"
+          },
+          "can_record_review": {
+            "title": "Can Record Review",
+            "type": "boolean"
+          },
+          "can_start_renewal_deal": {
+            "title": "Can Start Renewal Deal",
+            "type": "boolean"
+          },
+          "company_id": {
+            "format": "uuid",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "company_name": {
+            "title": "Company Name",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "days_left": {
+            "description": "Negative when overdue",
+            "title": "Days Left",
+            "type": "integer"
+          },
+          "due_date": {
+            "description": "Maturity date, or the next credit review",
+            "format": "date",
+            "title": "Due Date",
+            "type": "string"
+          },
+          "facility_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facility Id"
+          },
+          "kind": {
+            "enum": [
+              "MATURITY",
+              "ANNUAL_REVIEW"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "open_renewal_deal_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Renewal Deal Id"
+          },
+          "product": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Product"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "proposal_state": {
+            "description": "Whether a preparation task was asked for (once per item)",
+            "enum": [
+              "NOT_PROPOSED",
+              "WAITING",
+              "PROPOSED"
+            ],
+            "title": "Proposal State",
+            "type": "string"
+          },
+          "proposed_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposed On"
+          },
+          "sanctioned_limit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sanctioned Limit"
+          },
+          "subject_key": {
+            "title": "Subject Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "company_id",
+          "company_name",
+          "currency",
+          "due_date",
+          "days_left",
+          "subject_key",
+          "proposal_state",
+          "can_propose_task",
+          "can_start_renewal_deal",
+          "can_record_review"
+        ],
+        "title": "ReviewDueOut",
         "type": "object"
       },
       "Role": {
@@ -3519,6 +5544,181 @@
         ],
         "title": "RunStats",
         "type": "object"
+      },
+      "ScreeningList": {
+        "enum": [
+          "SANCTIONS",
+          "PEP"
+        ],
+        "title": "ScreeningList",
+        "type": "string"
+      },
+      "ScreeningOverview": {
+        "properties": {
+          "list_label": {
+            "description": "The list owners are screened against (fictional)",
+            "title": "List Label",
+            "type": "string"
+          },
+          "match_score": {
+            "description": "SCREENING_MATCH_SCORE: a possible match from here",
+            "title": "Match Score",
+            "type": "string"
+          },
+          "owners": {
+            "items": {
+              "$ref": "#/components/schemas/OwnerOut"
+            },
+            "title": "Owners",
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ScreeningResultOut"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "list_label",
+          "match_score",
+          "owners",
+          "results"
+        ],
+        "title": "ScreeningOverview",
+        "type": "object"
+      },
+      "ScreeningResultOut": {
+        "description": "A possible match of an owner against the fictional test list, and how it was resolved.\nCompliance, credit and admin only.",
+        "properties": {
+          "approval_item_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Item Id"
+          },
+          "company_id": {
+            "format": "uuid",
+            "title": "Company Id",
+            "type": "string"
+          },
+          "entry_id": {
+            "title": "Entry Id",
+            "type": "string"
+          },
+          "entry_name": {
+            "title": "Entry Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "list_type": {
+            "$ref": "#/components/schemas/ScreeningList"
+          },
+          "matched_fields": {
+            "additionalProperties": true,
+            "title": "Matched Fields",
+            "type": "object"
+          },
+          "open_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenProposalOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A decision asked for on this match, still drafted or waiting"
+          },
+          "owner_id": {
+            "format": "uuid",
+            "title": "Owner Id",
+            "type": "string"
+          },
+          "owner_name": {
+            "title": "Owner Name",
+            "type": "string"
+          },
+          "ownership_pct": {
+            "title": "Ownership Pct",
+            "type": "string"
+          },
+          "resolved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved At"
+          },
+          "resolved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By Name"
+          },
+          "score": {
+            "description": "0 to 100, from deterministic name matching",
+            "title": "Score",
+            "type": "string"
+          },
+          "screened_at": {
+            "format": "date-time",
+            "title": "Screened At",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ScreeningResultStatus"
+          }
+        },
+        "required": [
+          "id",
+          "company_id",
+          "owner_id",
+          "owner_name",
+          "ownership_pct",
+          "list_type",
+          "entry_id",
+          "entry_name",
+          "score",
+          "matched_fields",
+          "status",
+          "screened_at",
+          "resolved_by_name",
+          "resolved_at",
+          "approval_item_id"
+        ],
+        "title": "ScreeningResultOut",
+        "type": "object"
+      },
+      "ScreeningResultStatus": {
+        "enum": [
+          "POSSIBLE_MATCH",
+          "CONFIRMED_HIT",
+          "FALSE_POSITIVE"
+        ],
+        "title": "ScreeningResultStatus",
+        "type": "string"
       },
       "ScreeningStatus": {
         "enum": [
@@ -4050,6 +6250,110 @@
         ],
         "title": "VerificationStatus",
         "type": "string"
+      },
+      "WatchStatus": {
+        "description": "An account's credit watch classification (SPEC 3). Changed only by an approved\nPLACE_ON_WATCHLIST or REMOVE_FROM_WATCHLIST (four-eyes, a credit officer).",
+        "enum": [
+          "STANDARD",
+          "WATCH",
+          "REMEDIAL"
+        ],
+        "title": "WatchStatus",
+        "type": "string"
+      },
+      "WatchlistExitIn": {
+        "properties": {
+          "note": {
+            "description": "Why the account can come off the watchlist, in your words",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "title": "WatchlistExitIn",
+        "type": "object"
+      },
+      "WatchlistIn": {
+        "properties": {
+          "action_plan": {
+            "description": "What will be done while the account is on the list",
+            "maxLength": 2000,
+            "minLength": 3,
+            "title": "Action Plan",
+            "type": "string"
+          },
+          "level": {
+            "description": "WATCH for close monitoring; REMEDIAL when the account needs a recovery plan",
+            "enum": [
+              "WATCH",
+              "REMEDIAL"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "note": {
+            "description": "Why, in your words; the reviewer reads it",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          },
+          "review_date": {
+            "description": "Next review of the entry; after today and at most a year ahead",
+            "format": "date",
+            "title": "Review Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "level",
+          "action_plan",
+          "review_date",
+          "note"
+        ],
+        "title": "WatchlistIn",
+        "type": "object"
+      },
+      "WatchlistReviewIn": {
+        "properties": {
+          "action_plan": {
+            "anyOf": [
+              {
+                "maxLength": 2000,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The plan going forward; leave out to keep the current one",
+            "title": "Action Plan"
+          },
+          "note": {
+            "description": "What the review found, in your words",
+            "maxLength": 2000,
+            "minLength": 10,
+            "title": "Note",
+            "type": "string"
+          },
+          "review_date": {
+            "description": "Next review of the entry; after today, at most a year ahead",
+            "format": "date",
+            "title": "Review Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_date",
+          "note"
+        ],
+        "title": "WatchlistReviewIn",
+        "type": "object"
       }
     }
   },
@@ -4079,6 +6383,29 @@
                 }
               ],
               "title": "Q"
+            }
+          },
+          {
+            "description": "LISTED: on the watchlist at any level; or one level",
+            "in": "query",
+            "name": "watch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "LISTED",
+                    "WATCH",
+                    "REMEDIAL"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "LISTED: on the watchlist at any level; or one level",
+              "title": "Watch"
             }
           }
         ],
@@ -4154,6 +6481,156 @@
         "summary": "Get Account",
         "tags": [
           "accounts"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/collateral": {
+      "get": {
+        "description": "The account's security, its coverage of the sanctioned limits and stale valuations.",
+        "operationId": "get_collateral",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollateralOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Collateral",
+        "tags": [
+          "collateral"
+        ]
+      },
+      "post": {
+        "description": "Add an item of security (audited).",
+        "operationId": "add_collateral",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollateralIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollateralOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Add Collateral",
+        "tags": [
+          "collateral"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/credit-review": {
+      "post": {
+        "description": "Record the annual credit review done (a credit officer or admin). The next review moves to\ntoday plus CREDIT_REVIEW_INTERVAL_MONTHS. Audited as `company.credit_review`.",
+        "operationId": "record_credit_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreditReviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Credit Review",
+        "tags": [
+          "renewals"
         ]
       }
     },
@@ -4443,6 +6920,308 @@
         ]
       }
     },
+    "/api/accounts/{company_id}/proposals/clear-kyb-flag": {
+      "post": {
+        "description": "Ask for a flagged account's KYB flag to be cleared. The account's RM, compliance or an\nadmin may ask; a compliance officer or admin other than the requester approves. The status\nit goes to (Verified, or Pending renewal if a key document is close to expiry) is worked out\nfrom the documents in force, not chosen.",
+        "operationId": "propose_clear_kyb_flag",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClearKybFlagIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Clear Kyb Flag",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/proposals/review-task": {
+      "post": {
+        "description": "Ask for a task to prepare the annual credit review falling within\nCREDIT_REVIEW_WINDOW_DAYS. Once per account and review date. Who asks and approves as for the\nrenewal task.",
+        "operationId": "propose_review_task",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepTaskIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Review Task",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/proposals/watchlist": {
+      "post": {
+        "description": "Ask for the account to go on the watchlist (WATCH or REMEDIAL) with an action plan and a\nnext review date. The account's RM, a credit officer or an admin may ask; a credit officer or\nadmin other than the requester approves, and may change the level, plan and date.",
+        "operationId": "propose_watchlist",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Watchlist",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/proposals/watchlist-exit": {
+      "post": {
+        "description": "Ask for the account to come off the watchlist. Refused while a high or critical alert is\nopen or a covenant's latest test is breached and not waived. The account's RM, a credit\nofficer or an admin may ask; a credit officer or admin other than the requester approves.",
+        "operationId": "propose_watchlist_exit",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistExitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Watchlist Exit",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/screening": {
+      "get": {
+        "description": "Owners' screening statuses and every match against the fictional test list.",
+        "operationId": "get_screening",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Screening",
+        "tags": [
+          "screening"
+        ]
+      },
+      "post": {
+        "description": "Screen every owner of the account again (deterministic, audited). New possible matches\nwait for a compliance decision; matches already resolved stay as they are.",
+        "operationId": "run_screening",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Run Screening",
+        "tags": [
+          "screening"
+        ]
+      }
+    },
     "/api/accounts/{company_id}/tasks": {
       "get": {
         "operationId": "get_account_tasks",
@@ -4503,6 +7282,60 @@
         "summary": "Get Account Tasks",
         "tags": [
           "accounts"
+        ]
+      }
+    },
+    "/api/accounts/{company_id}/watchlist-review": {
+      "post": {
+        "description": "Record a watchlist review held (a credit officer or admin): the next review moves to the\ndate given, at most a year ahead, and the plan may be reworded. The level stays (changing it\ngoes through an approval). 409 when the account is not on the watchlist. Audited as\n`company.watch_review`.",
+        "operationId": "record_watchlist_review",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "company_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Company Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchlistReviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Watchlist Review",
+        "tags": [
+          "renewals"
         ]
       }
     },
@@ -5386,6 +8219,114 @@
         ]
       }
     },
+    "/api/collateral/{collateral_id}": {
+      "patch": {
+        "description": "Revalue an item, record its charge or release it (audited).",
+        "operationId": "update_collateral",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "collateral_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Collateral Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CollateralPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CollateralOverview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Collateral",
+        "tags": [
+          "collateral"
+        ]
+      }
+    },
+    "/api/covenant-tests/{test_id}/waiver-proposal": {
+      "post": {
+        "description": "Ask for a breached covenant test to be waived until a date (after today, at most\nCOVENANT_WAIVER_MAX_DAYS ahead). The waiver covers this test and the covenant's later breached\ntests up to that day. The account's RM, a credit officer or an admin may ask; a credit officer\nor admin other than the requester approves, and may only shorten it.",
+        "operationId": "propose_covenant_waiver",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "test_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Test Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CovenantWaiverIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Covenant Waiver",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
     "/api/deals": {
       "get": {
         "operationId": "list_deals",
@@ -5606,6 +8547,178 @@
         ]
       }
     },
+    "/api/deals/{deal_id}/book": {
+      "post": {
+        "description": "Book the approved facility once every condition is met (409 lists what blocks it). Creates\nthe facility with the decided limit, rate, tenor and covenants, or for a renewal deal updates\nthe facility it renews in place, and moves the deal to DISBURSED. Inside this database\nonly.",
+        "operationId": "book_facility",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Deal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BookIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Book Facility",
+        "tags": [
+          "deals"
+        ]
+      }
+    },
+    "/api/deals/{deal_id}/conditions/{condition_id}": {
+      "patch": {
+        "description": "Mark a condition precedent met, with a note. The account's RM, a credit officer or admin.",
+        "operationId": "mark_condition_met",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Deal Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "condition_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Condition Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConditionMetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Mark Condition Met",
+        "tags": [
+          "deals"
+        ]
+      }
+    },
+    "/api/deals/{deal_id}/decision": {
+      "post": {
+        "description": "A credit officer's decision on a deal in Approval (a person's decision, SPEC 9; audited,\nnot an approval item). DECLINED moves the deal to LOST. On a renewal deal, an approved amount\nbelow the renewed facility's drawn amount is refused (409): it could never be booked.",
+        "operationId": "record_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Deal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Record Decision",
+        "tags": [
+          "deals"
+        ]
+      }
+    },
     "/api/dev/agents/demo-followup/{company_id}": {
       "post": {
         "description": "Development only: run the demo agent, which proposes one follow-up task for approval.",
@@ -5795,6 +8908,18 @@
               "title": "State",
               "type": "string"
             }
+          },
+          {
+            "description": "Only accounts on the watchlist",
+            "in": "query",
+            "name": "watch_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only accounts on the watchlist",
+              "title": "Watch Only",
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -5831,6 +8956,7 @@
     },
     "/api/ews/{signal_id}": {
       "patch": {
+        "description": "Mark a signal Investigating or resolve it with a note. Only a credit officer or an admin\nresolves a HIGH or CRITICAL one (403 for an RM): open serious alerts gate the watchlist.",
         "operationId": "update_signal",
         "parameters": [
           {
@@ -5879,6 +9005,148 @@
         "summary": "Update Signal",
         "tags": [
           "risk"
+        ]
+      }
+    },
+    "/api/facilities/{facility_id}/covenants": {
+      "get": {
+        "description": "The facility's covenant schedule. A facility on a hidden account answers 404.",
+        "operationId": "covenant_schedule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "facility_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Facility Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CovenantScheduleOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Covenant Schedule",
+        "tags": [
+          "covenants"
+        ]
+      }
+    },
+    "/api/facilities/{facility_id}/proposals/renewal-task": {
+      "post": {
+        "description": "Ask for a task to prepare the renewal pack of a facility maturing within\nRENEWAL_WINDOW_DAYS. The title, due date (14 days before maturity) and assignee (the account's\nRM) are fixed. Once per facility and maturity date. The account's RM, a credit officer or an\nadmin may ask; the account's RM or an admin approves, as for other tasks.",
+        "operationId": "propose_renewal_task",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "facility_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Facility Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrepTaskIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Renewal Task",
+        "tags": [
+          "proposals"
+        ]
+      }
+    },
+    "/api/facilities/{facility_id}/renewal-deal": {
+      "post": {
+        "description": "Open a renewal deal in Qualification for the facility: same product, the current limit as\nthe requested amount. The account's RM or an admin. 409 while one is open. Booking it later\nupdates the facility in place.",
+        "operationId": "start_renewal_deal",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "facility_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Facility Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DealDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Start Renewal Deal",
+        "tags": [
+          "renewals"
         ]
       }
     },
@@ -6047,6 +9315,180 @@
         "summary": "List Outbox",
         "tags": [
           "agents"
+        ]
+      }
+    },
+    "/api/portfolio": {
+      "get": {
+        "description": "Sanctioned limits, drawn amounts and headroom on the accounts you can see, by industry,\ncountry, product, Islamic or conventional, risk rating band, RM (not for RMs) and credit watch;\nthe ten largest accounts; and shares above PORTFOLIO_SEGMENT_LIMIT_PCT (industry, country,\nproduct) or PORTFOLIO_OBLIGOR_LIMIT_PCT (one account). Converted to DEFAULT_CURRENCY with an\nillustrative static FX table. Descriptive only.",
+        "operationId": "get_portfolio",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PortfolioOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Portfolio",
+        "tags": [
+          "portfolio"
+        ]
+      }
+    },
+    "/api/renewals": {
+      "get": {
+        "description": "Facilities maturing within RENEWAL_WINDOW_DAYS and annual credit reviews within\nCREDIT_REVIEW_WINDOW_DAYS, overdue included, on the accounts you can see. Soonest first.",
+        "operationId": "list_reviews_due",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "company_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Company Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ReviewDueOut"
+                  },
+                  "title": "Response List Reviews Due",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Reviews Due",
+        "tags": [
+          "renewals"
+        ]
+      }
+    },
+    "/api/screening-results/{result_id}": {
+      "get": {
+        "operationId": "get_screening_result",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "result_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Result Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScreeningResultOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Screening Result",
+        "tags": [
+          "screening"
+        ]
+      }
+    },
+    "/api/screening-results/{result_id}/proposal": {
+      "post": {
+        "description": "Ask for a possible screening match to be recorded as a true match or a false positive.\nA compliance officer or admin asks; another compliance officer or admin approves. Hidden\nfrom RMs, like every screening detail.",
+        "operationId": "propose_screening_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "result_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Result Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveScreeningHitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentRunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Propose Screening Decision",
+        "tags": [
+          "proposals"
         ]
       }
     },

@@ -33,7 +33,7 @@ test('demo helpers: one-click sign-in, tour, hand-off, outbox, new deal, task an
   // The scan, then the RM approves Falcon Steel's simulated email as proposed.
   await goTo(page, 'Risk radar')
   await page.getByRole('button', { name: 'Run portfolio scan' }).click()
-  await expect(page.getByText('4 alerts across your accounts, 4 new.')).toBeVisible()
+  await expect(page.getByText('6 alerts across your accounts, 6 new.')).toBeVisible()
   await page.getByRole('link', { name: 'Review the proposals' }).click()
   const email = approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')
   await email.getByRole('button', { name: 'Approve', exact: true }).click()
@@ -50,10 +50,13 @@ test('demo helpers: one-click sign-in, tour, hand-off, outbox, new deal, task an
   await expect(page.getByRole('status').filter({ hasText: 'Escalate an early-warning alert: Oasis Clinics.' })).toContainText(
     'moved to Investigating',
   )
-  // Step 2 of the tour counts once no escalation waits: Omar approves Dunes Freight's too.
-  const dunes = approvalCard(page, 'Escalate an early-warning alert', 'Dunes Freight')
-  await dunes.getByRole('button', { name: 'Approve', exact: true }).click()
-  await expect(dunes).toHaveCount(0)
+  // Step 2 of the tour counts once no escalation waits: Omar approves Dunes Freight's and Pearl
+  // Bay's (its term loan's covenant breached at the latest quarter-end) too.
+  for (const name of ['Dunes Freight', 'Pearl Bay Foods']) {
+    const card = approvalCard(page, 'Escalate an early-warning alert', name)
+    await card.getByRole('button', { name: 'Approve', exact: true }).click()
+    await expect(card).toHaveCount(0)
+  }
 
   // The approved email is on the account, marked SIMULATED.
   await openAccount(page, 'Falcon Steel')

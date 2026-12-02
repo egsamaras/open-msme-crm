@@ -65,6 +65,39 @@ describe('DealDrawer', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('shows the owner screening gate', async () => {
+    renderDrawer({ ...DEAL, stage: 'CREDIT_UNDERWRITING', blockers: ['Owner screening open (1 owner)'] })
+    const gate = await screen.findByRole('region', { name: 'Owner screening' })
+    expect(gate).toHaveTextContent('Blocks approval')
+    expect(gate).toHaveTextContent('Owner screening open (1 owner)')
+    expect(gate).toHaveTextContent('can be drafted, but not approved')
+  })
+
+  it('says the screening gate blocks booking once the deal is in Approval', async () => {
+    renderDrawer({
+      ...DEAL, stage: 'APPROVAL', allowed_stages: [], decision: null, decision_blockers: [],
+      blockers: ['Owner screening open (1 owner)'],
+    })
+    const gate = await screen.findByRole('region', { name: 'Owner screening' })
+    expect(gate).toHaveTextContent('Blocks booking')
+    expect(gate).toHaveTextContent("The facility can't be booked until compliance resolves it.")
+    expect(gate).not.toHaveTextContent('Blocks approval')
+    expect(gate).not.toHaveTextContent('not approved')
+  })
+
+  it('says screening is clear when nothing blocks', async () => {
+    renderDrawer({ ...DEAL, blockers: [] })
+    const gate = await screen.findByRole('region', { name: 'Owner screening' })
+    expect(gate).toHaveTextContent('Clear')
+  })
+
+  it('shows the credit decision section in Approval', async () => {
+    renderDrawer({ ...DEAL, stage: 'APPROVAL', allowed_stages: [], decision: null, decision_blockers: ['Only a credit officer or an admin records the credit decision'] })
+    const panel = await screen.findByRole('region', { name: 'Credit decision' })
+    expect(panel).toHaveTextContent('Waiting for a credit officer')
+    expect(screen.getByText(/Disbursed is reached only by booking the facility/)).toBeInTheDocument()
+  })
+
   it('notes a newer upload under the document in force', async () => {
     renderDrawer({
       ...DEAL,

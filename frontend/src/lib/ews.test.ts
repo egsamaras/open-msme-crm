@@ -34,4 +34,22 @@ describe('describeSignal', () => {
     // No mark: the alert keeps its day count.
     expect(alert('TRADE_LICENSE', null)).toBe('Trade licence expires 15 Dec 2026 (in 18 days)')
   })
+
+  it('names the test period of a covenant breach, and leaves it out on older alerts', () => {
+    const m = { facility_product: 'TERM_LOAN', metric: 'DSCR', operator: '>=', threshold: '1.25', actual: '0.9800' }
+    // en-GB writes September as "Sep" or "Sept", depending on the ICU version.
+    expect(describeSignal('COVENANT_BREACH', { ...m, period: '2026-09-30' })).toMatch(
+      /^DSCR 0\.9800 vs covenant >= 1\.25 on Term loan, test of 30 Sept? 2026$/,
+    )
+    expect(describeSignal('COVENANT_BREACH', m)).toBe('DSCR 0.9800 vs covenant >= 1.25 on Term loan')
+  })
+
+  it('describes a stale or undated valuation', () => {
+    expect(describeSignal('VALUATION_STALE', { collateral_type: 'REAL_ESTATE', valuation_date: '2025-04-02', age_days: 609, max_months: 12 })).toBe(
+      'Real estate last valued 2 Apr 2025 (609 days ago); rule needs one within 12 months',
+    )
+    expect(describeSignal('VALUATION_STALE', { collateral_type: 'ASSIGNMENT_OF_RECEIVABLES', valuation_date: null, age_days: null, max_months: 12 })).toBe(
+      'Assignment of receivables has no valuation date; rule needs one within 12 months',
+    )
+  })
 })

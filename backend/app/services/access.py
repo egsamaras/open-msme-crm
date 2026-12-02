@@ -15,6 +15,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import AgentRun, Company, User
 from app.models.enums import Role
 
+# Proposal runs about a screening result (`services.proposals.subject_key_for`). RMs never see
+# them, even on their own accounts: screening details stay with compliance, credit and admin
+# (SPEC 4.1, rule 10), so an account's RM can't be tipped off.
+SCREENING_SUBJECT_PREFIX = "screening"
+
 
 def visible_accounts(user: User, company_id: Any = Company.id) -> ColumnElement[bool]:
     """SQL condition on a company id column: rows of accounts `user` may see."""
@@ -27,13 +32,30 @@ def visible_accounts(user: User, company_id: Any = Company.id) -> ColumnElement[
 
 
 def visible_runs(user: User) -> ColumnElement[bool]:
-    """Runs on visible accounts. A run with no account (a scan) belongs to whoever started it."""
+    """Runs on visible accounts. A run with no account (a scan) belongs to whoever started it.
+    RMs never see screening runs (`SCREENING_SUBJECT_PREFIX`)."""
     if user.role != Role.RM:
         return true()
-    return or_(
-        visible_accounts(user, AgentRun.company_id),
-        and_(AgentRun.company_id.is_(None), AgentRun.triggered_by_id == user.id),
+    return and_(
+        or_(
+            visible_accounts(user, AgentRun.company_id),
+            and_(AgentRun.company_id.is_(None), AgentRun.triggered_by_id == user.id),
+        ),
+        or_(
+            AgentRun.subject_key.is_(None),
+            ~AgentRun.subject_key.startswith(f"{SCREENING_SUBJECT_PREFIX}:"),
+        ),
     )
+
+
+def is_screening_run(run: AgentRun) -> bool:
+    return (run.subject_key or "").startswith(f"{SCREENING_SUBJECT_PREFIX}:")
+
+
+def sees_screening(user: User) -> bool:
+    """Whether `user` may see screening details (results, list entries, owner names in the
+    screening gate): compliance, credit and admin."""
+    return user.role != Role.RM
 
 
 def can_see(user: User, company: Company) -> bool:
@@ -44,6 +66,8 @@ def can_see_run(user: User, run: AgentRun, account_rm_id: uuid.UUID | None) -> b
     """Python twin of `visible_runs` for one run, given the RM of its account (if any)."""
     if user.role != Role.RM:
         return True
+    if is_screening_run(run):
+        return False
     if run.company_id is None:
         return run.triggered_by_id == user.id
     return account_rm_id == user.id

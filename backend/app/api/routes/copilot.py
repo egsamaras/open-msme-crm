@@ -66,6 +66,12 @@ async def start_cam(
     user: Annotated[User, Depends(require_roles(Role.RM))],
 ) -> AgentRunSummary:
     """Draft a credit memo for a deal in underwriting. A credit officer reviews it (four-eyes)."""
+    # A memo run a stopped process left RUNNING (say, killed between an approval and its
+    # applier) ends FAILED here, its approved item recorded as never applied, so it doesn't hold
+    # the deal until some later sweep. Committed at once, so it stands even if this start is
+    # refused below.
+    if await runtime.fail_stale_runs(session, deal_id=deal_id):
+        await session.commit()
     deal = await session.get(Deal, deal_id)
     if deal is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such deal")
@@ -79,6 +85,8 @@ async def start_cam(
             AgentRun.deal_id == deal_id,
             AgentRun.agent_name == "cam_draft",
             AgentRun.status.in_([AgentRunStatus.RUNNING, AgentRunStatus.AWAITING_APPROVAL]),
+            # One a reviewer's lock kept from the sweep above is still an orphan.
+            runtime.not_orphaned(),
         )
     )
     pending = await session.scalar(

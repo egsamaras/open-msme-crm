@@ -5,6 +5,7 @@ export const AGENT_LABEL: Record<string, string> = {
   briefing: 'Pre-meeting briefing',
   kyb_intake: 'KYB document check',
   cam_draft: 'Credit memo drafter',
+  proposal: 'Proposal drafter',
 }
 
 export const ACTION_LABEL: Record<string, string> = {
@@ -14,6 +15,11 @@ export const ACTION_LABEL: Record<string, string> = {
   SUBMIT_CAM: 'Submit a credit memo',
   FLAG_KYB: 'Flag a KYB issue',
   UPDATE_KYB_RECORD: 'Update a KYB record',
+  CLEAR_KYB_FLAG: 'Clear a KYB flag',
+  RESOLVE_SCREENING_HIT: 'Resolve a screening match',
+  REQUEST_COVENANT_WAIVER: 'Waive a covenant test',
+  PLACE_ON_WATCHLIST: 'Place on the watchlist',
+  REMOVE_FROM_WATCHLIST: 'Take off the watchlist',
 }
 
 /** The first seven characters of a SHA-256, as git shows a commit. */

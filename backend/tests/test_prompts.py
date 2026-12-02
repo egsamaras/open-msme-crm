@@ -25,6 +25,7 @@ TASKS = {
     f"{ews.REVIEW}.root_cause",
     f"{ews.REVIEW}.draft",
     kyb.TASK,
+    "proposal.rationale",
 }
 DEMO_PROMPT_HASH = "4cf4c8801867"  # first 12 hex digits; edit a prompt -> bump its version too
 

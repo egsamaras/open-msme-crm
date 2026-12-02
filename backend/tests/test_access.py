@@ -23,9 +23,11 @@ from app.models import (
     ApprovalItem,
     AuditEvent,
     Company,
+    CovenantTest,
     Deal,
     Document,
     EarlyWarningSignal,
+    Facility,
     Interaction,
     Task,
     User,
@@ -211,6 +213,54 @@ async def test_account_pages_of_another_rm_look_missing(client: AsyncClient, par
     await login(client, OTHER_RM)
     await _looks_missing(client, "GET", "/api/accounts/{}" + part, FALCON)
     assert (await client.get(f"/api/accounts/{TIDE}{part}")).status_code == 200
+
+
+async def test_proposal_routes_and_covenants_of_another_rm_look_missing(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """Status and body both: a hidden facility, covenant test, screening match or account gives
+    nothing away that a random id wouldn't."""
+    facility = sid("facility", "falcon-steel", "second")
+    test_id = await session.scalar(
+        select(CovenantTest.id)
+        .join(Facility, Facility.id == CovenantTest.facility_id)
+        .join(Company, Company.id == Facility.company_id)
+        .where(Company.rm_id == LAYLA)
+        .limit(1)
+    )
+    assert test_id is not None
+    result_id = sid("screening", "oasis-clinics", 0, "FTL-S-001")  # Layla's account
+    note = {"note": "Asking from someone else's book."}
+    later = (utcnow().date() + timedelta(days=30)).isoformat()
+    await login(client, OTHER_RM)
+    await _looks_missing(client, "GET", "/api/facilities/{}/covenants", facility)
+    await _looks_missing(
+        client,
+        "POST",
+        "/api/covenant-tests/{}/waiver-proposal",
+        test_id,
+        json={**note, "valid_until": later},
+    )
+    await _looks_missing(
+        client, "POST", "/api/facilities/{}/proposals/renewal-task", facility, json=note
+    )
+    await _looks_missing(
+        client,
+        "POST",
+        "/api/screening-results/{}/proposal",
+        result_id,
+        json={**note, "decision": "FALSE_POSITIVE"},
+    )
+    watch = {"level": "WATCH", "action_plan": "Monthly calls", "review_date": later, **note}
+    for part, body in [
+        ("clear-kyb-flag", note),
+        ("watchlist", watch),
+        ("watchlist-exit", note),
+        ("review-task", note),
+    ]:
+        await _looks_missing(
+            client, "POST", "/api/accounts/{}/proposals/" + part, FALCON, json=body
+        )
 
 
 def _writes(
@@ -709,6 +759,34 @@ async def test_every_account_route_is_reviewed_for_access() -> None:
         "GET /api/accounts/{company_id}/interactions",
         "POST /api/accounts/{company_id}/interactions",
         "GET /api/accounts/{company_id}/tasks",
+        # test_proposals.py: a hidden account answers 404 like a missing one.
+        "POST /api/accounts/{company_id}/proposals/clear-kyb-flag",
+        # test_screening.py: RMs get 403 (no screening details for them); compliance, credit
+        # and admin see every account; a missing account or result answers 404.
+        "GET /api/accounts/{company_id}/screening",
+        "POST /api/accounts/{company_id}/screening",
+        "GET /api/screening-results/{result_id}",
+        "POST /api/screening-results/{result_id}/proposal",
+        # test_collateral.py: a hidden account (or the item's account) answers 404 like a
+        # missing one; only the RM of the account, credit and admin may write.
+        "GET /api/accounts/{company_id}/collateral",
+        "POST /api/accounts/{company_id}/collateral",
+        "PATCH /api/collateral/{collateral_id}",
+        # test_covenants.py: the facility's (or the test's) account is checked; a hidden one
+        # answers 404 like a missing one.
+        "GET /api/facilities/{facility_id}/covenants",
+        "POST /api/covenant-tests/{test_id}/waiver-proposal",
+        # Watchlist entry and removal: `proposals.start` checks the account (404 when hidden).
+        "POST /api/accounts/{company_id}/proposals/watchlist",
+        "POST /api/accounts/{company_id}/proposals/watchlist-exit",
+        # test_renewals.py: the facility's (or the account's) account is checked; a hidden one
+        # answers 404 like a missing one.
+        "POST /api/accounts/{company_id}/proposals/review-task",
+        "POST /api/facilities/{facility_id}/proposals/renewal-task",
+        "POST /api/facilities/{facility_id}/renewal-deal",
+        "POST /api/accounts/{company_id}/credit-review",
+        # test_watchlist.py: credit and admin only (403 for an RM); a missing account answers 404.
+        "POST /api/accounts/{company_id}/watchlist-review",
         "GET /api/agent-runs/{run_id}",
         "GET /api/agent-runs/{run_id}/stream",
         "POST /api/agents/briefing/{company_id}",
@@ -717,6 +795,11 @@ async def test_every_account_route_is_reviewed_for_access() -> None:
         "POST /api/approvals/{approval_id}/resolve",
         "GET /api/deals/{deal_id}",
         "PATCH /api/deals/{deal_id}",
+        # test_credit_decision.py: the deal's account is checked (account_or_404) before
+        # anything else; a hidden one answers 404 like a missing deal.
+        "POST /api/deals/{deal_id}/decision",
+        "PATCH /api/deals/{deal_id}/conditions/{condition_id}",
+        "POST /api/deals/{deal_id}/book",
         "POST /api/dev/agents/demo-followup/{company_id}",
         "POST /api/documents/{document_id}/check",
         "PATCH /api/ews/{signal_id}",

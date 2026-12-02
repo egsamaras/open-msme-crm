@@ -3,10 +3,11 @@ import { api, unwrap, type Schemas } from './client'
 
 export type Signal = Schemas['EwsListItem']
 
-export function useSignals(state: 'open' | 'resolved') {
+export function useSignals(state: 'open' | 'resolved', watchOnly = false) {
   return useQuery({
-    queryKey: ['ews', state],
-    queryFn: async () => unwrap(await api.GET('/api/ews', { params: { query: { state } } })),
+    queryKey: ['ews', state, { watchOnly }],
+    queryFn: async () =>
+      unwrap(await api.GET('/api/ews', { params: { query: watchOnly ? { state, watch_only: true } : { state } } })),
     placeholderData: keepPreviousData,
   })
 }

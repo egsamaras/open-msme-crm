@@ -244,7 +244,12 @@ function AgentCardView({ card, control, admin, onPause }: {
                   {card.proposes.map((p) => (
                     <tr key={p.action}>
                       <td className="py-1.5 pr-3">{ACTION_LABEL[p.action] ?? titleCase(p.action)} <code className="text-xs text-slate-400">{p.action}</code></td>
-                      <td className="py-1.5 pr-3">{roleList(p.approval_roles)}</td>
+                      <td className="py-1.5 pr-3">
+                        {roleList(p.approval_roles)}
+                        {p.proposer_roles && p.proposer_roles.length > 0 && (
+                          <span className="block text-xs text-slate-500">Asked for by {roleList(p.proposer_roles)}</span>
+                        )}
+                      </td>
                       <td className="py-1.5">
                         {p.four_eyes
                           ? <span className="inline-flex items-center gap-1 text-emerald-700"><ShieldCheck className="size-4" aria-hidden />Yes, not the initiator</span>
