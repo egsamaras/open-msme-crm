@@ -44,7 +44,11 @@ async def test_the_api_docs_live_under_api_with_a_csp_that_lets_them_load(
         r = await client.get(path)
         assert r.status_code == 200, path
         assert r.headers["content-security-policy"] == DOCS_CSP
-        assert "cdn.jsdelivr.net" in r.headers["content-security-policy"]
+        directives = dict(
+            (d.split()[0], d.split()[1:]) for d in r.headers["content-security-policy"].split("; ")
+        )
+        assert "https://cdn.jsdelivr.net" in directives["script-src"]  # Swagger UI's bundle
+        assert directives["frame-ancestors"] == ["'none'"]
     r = await client.get("/api/openapi.json")
     assert r.status_code == 200 and r.json()["info"]["title"] == "Open MSME CRM"
     assert r.headers["content-security-policy"] == STRICT_CSP
