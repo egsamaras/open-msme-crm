@@ -1,6 +1,6 @@
 import { Bot, ShieldAlert, ShieldCheck, User } from 'lucide-react'
 import { useAuditEvents, useAuditVerify } from '@/api/agents'
-import { Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
+import { Card, EmptyState, ErrorState, Loading, PageHeader, ScrollArea } from '@/components/ui'
 
 function ChainStatus() {
   const verify = useAuditVerify()
@@ -52,7 +52,7 @@ export function AuditPage() {
               <tbody className="divide-y divide-slate-100">
                 {rows.map((e) => (
                   <tr key={e.seq} className="align-top">
-                    <td className="px-3 py-2 tabular-nums text-slate-400">{e.seq}</td>
+                    <td className="px-3 py-2 tabular-nums text-slate-500">{e.seq}</td>
                     <td className="whitespace-nowrap px-3 py-2 tabular-nums">
                       {new Date(e.occurred_at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                     </td>
@@ -60,17 +60,19 @@ export function AuditPage() {
                       {e.actor_agent ? (
                         <span className="inline-flex items-center gap-1 text-violet-700"><Bot className="size-3.5" aria-hidden /> {e.actor_agent}{e.actor_name && <span className="text-slate-500"> for {e.actor_name}</span>}</span>
                       ) : (
-                        <span className="inline-flex items-center gap-1"><User className="size-3.5 text-slate-400" aria-hidden /> {e.actor_name ?? 'system'}</span>
+                        <span className="inline-flex items-center gap-1"><User className="size-3.5 text-slate-400" aria-hidden /> {e.actor_name ?? (e.action.startsWith('auth.') ? 'not signed in' : 'system')}</span>
                       )}
                     </td>
                     <td className="px-3 py-2"><code className="text-xs">{e.action}</code></td>
                     <td className="px-3 py-2">
                       <details>
                         <summary className="cursor-pointer whitespace-nowrap text-xs text-slate-500">{e.entity_type.replace('_', ' ')}</summary>
-                        <pre className="mt-1 max-w-md overflow-auto rounded bg-slate-50 p-2 text-xs">{JSON.stringify(e.payload, null, 2)}</pre>
+                        <ScrollArea label={`Payload of ${e.action}`} className="mt-1 max-w-md rounded bg-slate-50 p-2">
+                          <pre className="text-xs">{JSON.stringify(e.payload, null, 2)}</pre>
+                        </ScrollArea>
                       </details>
                     </td>
-                    <td className="px-3 py-2"><code className="text-xs text-slate-400" title={e.hash}>{e.hash.slice(0, 10)}…</code></td>
+                    <td className="px-3 py-2"><code className="text-xs text-slate-500" title={e.hash}>{e.hash.slice(0, 10)}…</code></td>
                   </tr>
                 ))}
               </tbody>

@@ -127,6 +127,14 @@ describe('PortfolioPage', () => {
     expect(within(structure).queryByText(/Above/)).not.toBeInTheDocument()
   })
 
+  it('lets keyboard users scroll each wide breakdown table', async () => {
+    renderPage(() => json(200, PORTFOLIO))
+    const scroller = await screen.findByRole('group', { name: 'Industry table' })
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(within(scroller).getByRole('table')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Islamic or conventional table' })).toHaveAttribute('tabindex', '0')
+  })
+
   it('says when no share is above the thresholds', async () => {
     renderPage(() => json(200, { ...PORTFOLIO, flags: [] }))
     expect(await screen.findByText('No share is above the thresholds.')).toBeInTheDocument()

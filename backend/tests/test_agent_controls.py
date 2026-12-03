@@ -4,6 +4,7 @@ rejecting stays allowed, and /api/info reporting the state (SPEC 4.1, rule 12)."
 
 import asyncio
 import contextlib
+import logging
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
@@ -188,7 +189,7 @@ async def test_info_reports_the_pause_state_without_names(
             "Outreach to Falcon Steel under review"
         ),
     }
-    await client.post("/api/auth/logout")
+    assert (await client.post("/api/auth/logout")).status_code == 204
     client.cookies.clear()
     assert (await client.get("/api/info")).json()["agents"]["blocked"] == {
         "ews_review": "Early-warning review is paused",
@@ -422,7 +423,7 @@ async def test_the_cron_scan_exits_with_the_reason_while_paused(
     admin: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    job_log: pytest.LogCaptureFixture,
     agent: str | None,
 ) -> None:
     async def nothing(*_: Any) -> None:
@@ -436,8 +437,9 @@ async def test_the_cron_scan_exits_with_the_reason_while_paused(
     with pytest.raises(SystemExit) as exit_:
         await ews_job.main()
     assert exit_.value.code == 1
-    err = capsys.readouterr().err
+    [err] = _job_lines(job_log, logging.ERROR)
     assert err.startswith("Scan not started.") and "Quarter-end freeze" in err
+    assert _job_lines(job_log, logging.INFO) == []
     assert await _runs(session, "ews_scan") == scans
 
 
@@ -445,7 +447,7 @@ async def test_the_cron_scan_exits_1_when_a_pause_fails_it_mid_scan(
     admin: AsyncClient,
     session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
+    job_log: pytest.LogCaptureFixture,
 ) -> None:
     """Started, then paused before its first write: the run ends FAILED and the job says why."""
 
@@ -464,9 +466,10 @@ async def test_the_cron_scan_exits_1_when_a_pause_fails_it_mid_scan(
     with pytest.raises(SystemExit) as exit_:
         await ews_job.main()
     assert exit_.value.code == 1
-    out = capsys.readouterr()
-    assert out.err == "Scan FAILED. All agents are paused: Quarter-end freeze.\n"
-    assert out.out == ""
+    assert _job_lines(job_log, logging.ERROR) == [
+        "Scan FAILED. All agents are paused: Quarter-end freeze."
+    ]
+    assert _job_lines(job_log, logging.INFO) == []
     latest = await session.scalar(
         select(AgentRun)
         .where(AgentRun.agent_name == "ews_scan")
@@ -474,6 +477,19 @@ async def test_the_cron_scan_exits_1_when_a_pause_fails_it_mid_scan(
         .limit(1)
     )
     assert latest is not None and latest.status == AgentRunStatus.FAILED
+
+
+@pytest.fixture
+def job_log(caplog: pytest.LogCaptureFixture) -> pytest.LogCaptureFixture:
+    caplog.set_level(logging.INFO, logger=ews_job.__name__)
+    return caplog
+
+
+def _job_lines(caplog: pytest.LogCaptureFixture, level: int) -> list[str]:
+    """What the cron job logged at exactly this level (its stderr lines before it logged)."""
+    return [
+        r.getMessage() for r in caplog.records if r.name == ews_job.__name__ and r.levelno == level
+    ]
 
 
 @contextlib.asynccontextmanager
@@ -556,7 +572,7 @@ def _summary(scan: AgentRun, watch: str, reviews: int, failed: int) -> str:
 
 
 async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, job_log: pytest.LogCaptureFixture
 ) -> None:
     """A child review that fails is not counted as waiting: it is listed on stderr with its error,
     and the job exits 1 so the scheduler shows a flagged company without a review. The watchlist
@@ -568,16 +584,16 @@ async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
         waiting = [c for c in reviews if c.status == AgentRunStatus.AWAITING_APPROVAL]
         assert len(failed) == 1 and len(waiting) == len(reviews) - 1
         assert [c.status for c in watch] == [AgentRunStatus.AWAITING_APPROVAL]
-        out = capsys.readouterr()
-        assert _summary(scan, "1 watchlist proposal and ", len(waiting), 1) in out.out.splitlines()
-        assert out.err == (
-            f"Review {failed[0].id} (company {failed[0].company_id}) FAILED. "
-            "Provider unavailable.\n"
-        )
+        assert _job_lines(job_log, logging.INFO) == [
+            _summary(scan, "1 watchlist proposal and ", len(waiting), 1)
+        ]
+        assert _job_lines(job_log, logging.ERROR) == [
+            f"Review {failed[0].id} (company {failed[0].company_id}) FAILED. Provider unavailable."
+        ]
 
 
 async def test_the_cron_scan_reports_a_failed_watchlist_proposal_and_exits_1(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, job_log: pytest.LogCaptureFixture
 ) -> None:
     from app.agents.graphs import proposal
 
@@ -587,12 +603,13 @@ async def test_the_cron_scan_reports_a_failed_watchlist_proposal_and_exits_1(
         assert [c.status for c in watch] == [AgentRunStatus.FAILED]
         waiting = [c for c in reviews if c.status == AgentRunStatus.AWAITING_APPROVAL]
         assert reviews and len(waiting) == len(reviews)
-        out = capsys.readouterr()
-        assert _summary(scan, "0 watchlist proposals and ", len(waiting), 1) in out.out.splitlines()
-        assert out.err == (
+        assert _job_lines(job_log, logging.INFO) == [
+            _summary(scan, "0 watchlist proposals and ", len(waiting), 1)
+        ]
+        assert _job_lines(job_log, logging.ERROR) == [
             f"Watchlist proposal {watch[0].id} (company {watch[0].company_id}) FAILED. "
-            "Provider unavailable.\n"
-        )
+            "Provider unavailable."
+        ]
 
 
 # ---------- approvals of a paused agent ----------

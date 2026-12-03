@@ -101,3 +101,25 @@ export function EmptyState({ title, children }: { title: string; children?: Reac
     </div>
   )
 }
+
+type ScrollAreaName =
+  | { label: string; labelledBy?: never }
+  | { labelledBy: string; label?: never }
+
+/**
+ * A scrolling wrapper (a wide table, or a long block of text or JSON) with nothing focusable inside.
+ * It takes keyboard focus, so keyboard users can scroll it with the arrow keys (WCAG 2.1.1, axe
+ * scrollable-region-focusable). Sideways by default; pass e.g. `max-h-48 overflow-auto` to scroll
+ * both ways. Name it with `label`, or `labelledBy` a visible label next to it. When the table
+ * inside has its own name (a caption or aria-label), give the group a different, shorter name
+ * ("Agent table"): screen readers announce the group and then the table, so the same name twice
+ * is heard twice in a row.
+ */
+export function ScrollArea({ label, labelledBy, className, children }: ScrollAreaName & { className?: string; children: ReactNode }) {
+  return (
+    // A group, not a region: the label must not clash with the section landmark around it.
+    <div role="group" aria-label={label} aria-labelledby={labelledBy} tabIndex={0} className={cn('overflow-x-auto', className)}>
+      {children}
+    </div>
+  )
+}

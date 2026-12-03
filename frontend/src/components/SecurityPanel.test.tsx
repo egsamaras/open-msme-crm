@@ -93,6 +93,17 @@ describe('SecurityPanel', () => {
     expect(screen.queryByRole('button', { name: /Revalue/ })).toBeNull()
   })
 
+  it('lets a read-only viewer reach the wide table from the keyboard, since it has nothing else to focus', async () => {
+    setup({ ...OVERVIEW, can_edit: false })
+    const table = await screen.findByRole('table', { name: 'Security items' })
+    expect(within(table).queryAllByRole('button')).toHaveLength(0)
+    const group = screen.getByRole('group', { name: 'Security table' })
+    expect(group).toContainElement(table)
+    expect(group).toHaveAttribute('tabindex', '0')
+    await userEvent.setup().tab()
+    expect(group).toHaveFocus()
+  })
+
   it('adds a guarantee with its guarantor and no valuation date', async () => {
     const calls = setup()
     const user = userEvent.setup()

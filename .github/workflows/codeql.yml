@@ -1,0 +1,44 @@
+# Static analysis with GitHub CodeQL (free on public repositories). Findings appear under the
+# repository's Security tab. Nothing is built: Python, TypeScript and the workflow files are read
+# as source.
+# No path filters: a skipped workflow leaves its checks pending, so a ruleset that requires them
+# (CLAUDE.md, maintainer-only settings) would block a PR that touches only screenshots.
+# Every action is pinned to a full commit SHA (the job can write code-scanning results);
+# Dependabot's github-actions entry keeps the SHAs and their version comments up to date.
+name: CodeQL
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1" # Mondays 03:17 UTC: new queries find old code too
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, javascript-typescript, actions]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

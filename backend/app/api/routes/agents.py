@@ -220,7 +220,9 @@ async def _load_approval(session: SessionDep, approval_id: uuid.UUID, user: User
 # ---------- approvals ----------
 
 
-@router.get("/api/approvals", response_model=list[ApprovalOut])
+@router.get(
+    "/api/approvals", response_model=list[ApprovalOut], summary="List approval items you can see"
+)
 async def list_approvals(
     session: SessionDep,
     user: CurrentUser,
@@ -241,7 +243,9 @@ async def list_approvals(
     return await _approvals_out(session, rows, user)
 
 
-@router.get("/api/approvals/count", response_model=ApprovalCount)
+@router.get(
+    "/api/approvals/count", response_model=ApprovalCount, summary="Count pending approval items"
+)
 async def count_approvals(session: SessionDep, user: CurrentUser) -> ApprovalCount:
     pending = list(
         await session.scalars(
@@ -256,17 +260,34 @@ async def count_approvals(session: SessionDep, user: CurrentUser) -> ApprovalCou
     )
 
 
-@router.get("/api/approvals/{approval_id}", response_model=ApprovalOut)
+@router.get(
+    "/api/approvals/{approval_id}", response_model=ApprovalOut, summary="Get one approval item"
+)
 async def get_approval(
     approval_id: uuid.UUID, session: SessionDep, user: CurrentUser
 ) -> ApprovalOut:
     return await _load_approval(session, approval_id, user)
 
 
-@router.post("/api/approvals/{approval_id}/resolve", response_model=ApprovalOut)
+@router.post(
+    "/api/approvals/{approval_id}/resolve",
+    response_model=ApprovalOut,
+    summary="Approve, edit-and-approve or reject a proposal",
+)
 async def resolve_approval(
     approval_id: uuid.UUID, body: ResolveIn, session: SessionDep, user: CurrentUser
 ) -> ApprovalOut:
+    """Record the decision and resume the paused agent run, which applies the action (or not).
+
+    - `APPROVE` with a `payload` that differs from the proposal is recorded as edited and
+      approved; only the fields the action allows may change (422 otherwise).
+    - `REJECT` needs a `note` saying why (422 without one). Rejecting always works.
+    - 403 when you may not review it: the wrong role, or you started the run and the action
+      is four-eyes.
+    - 409 when it is already resolved; when approving and the item is stale (the card's
+      `approve_blocker`); when approving while the agent is paused; and when approving a draft
+      with guard warnings without `acknowledge_warnings` set.
+    """
     # Lock the row so two reviewers can't both resolve it.
     locked = (
         await session.execute(
@@ -415,7 +436,9 @@ async def list_outbox(
 # ---------- agent runs ----------
 
 
-@router.get("/api/agent-runs", response_model=list[AgentRunSummary])
+@router.get(
+    "/api/agent-runs", response_model=list[AgentRunSummary], summary="List agent runs you can see"
+)
 async def list_runs(
     session: SessionDep,
     user: CurrentUser,
@@ -441,7 +464,11 @@ async def list_runs(
     return [_run_summary(r, c, t) for r, c, t in (await session.execute(stmt)).all()]
 
 
-@router.get("/api/agent-runs/{run_id}", response_model=AgentRunDetail)
+@router.get(
+    "/api/agent-runs/{run_id}",
+    response_model=AgentRunDetail,
+    summary="Get an agent run with its trace",
+)
 async def get_run(run_id: uuid.UUID, session: SessionDep, user: CurrentUser) -> AgentRunDetail:
     row = (
         await session.execute(
@@ -474,12 +501,19 @@ async def get_run(run_id: uuid.UUID, session: SessionDep, user: CurrentUser) -> 
     )
 
 
-@router.get("/api/agent-runs/{run_id}/stream")
+@router.get(
+    "/api/agent-runs/{run_id}/stream",
+    response_class=EventSourceResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+    summary="Stream an agent run's trace as Server-Sent Events",
+)
 async def stream_run(
     run_id: uuid.UUID, request: Request, session: SessionDep, user: CurrentUser
 ) -> EventSourceResponse:
-    """Server-Sent Events: trace events as they're written, then the final status. Ends with an
-    `error` event instead if you lose access to the run meanwhile."""
+    """Server-Sent Events. `trace` events carry each trace event as it is written (JSON). The
+    stream ends with one `status` event (`{"status": ...}`) once the run waits for approval or
+    has finished, or with an `error` event if you lose access to the run meanwhile. It also
+    stops after about 5 minutes; open it again to go on."""
     visible = select(AgentRun.id).where(AgentRun.id == run_id, visible_runs(user))
     if await session.scalar(visible) is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such agent run")

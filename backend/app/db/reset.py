@@ -17,8 +17,8 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy.engine import make_url
 
-from app.core.config import get_settings
-from app.db.create import ensure_database, plain_url
+from app.core.config import get_settings, plain_url
+from app.db.create import ensure_database
 
 
 async def _recreate(url: str) -> None:

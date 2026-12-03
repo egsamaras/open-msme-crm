@@ -21,33 +21,45 @@ services:
   # database, crm_demo, so a developer's crm data in the same volume is never touched.
   api:
     profiles: ["demo"]
-    build: ./backend
+    build:
+      context: ./backend
+      args:
+        GIT_SHA: ${GIT_SHA:-} # optional: GIT_SHA=$(git rev-parse HEAD) docker compose ... build
     environment:
       ENVIRONMENT: development # persona switcher, demo tour and reset need it
+      CREATE_DATABASE: "true" # create crm_demo on first start (development's default anyway)
       DATABASE_URL: postgresql+asyncpg://crm:crm@db:5432/crm_demo
       CHECKPOINT_DATABASE_URL: postgresql://crm:crm@db:5432/crm_demo
       CORS_ORIGINS: '["http://localhost:${DEMO_PORT:-8080}"]'
-      COOKIE_SECURE: "false" # plain HTTP on localhost
+      COOKIE_SECURE: "false" # plain HTTP on localhost (the image defaults to true)
+      # Take the client address from nginx's X-Forwarded-For (nginx overwrites it), so the sign-in
+      # throttle counts each client, not nginx. Any peer is trusted only because this service
+      # publishes no port: nginx is the sole way in. Never keep '*' with a published api port.
+      FORWARDED_ALLOW_IPS: "*"
       LLM_PROVIDER: mock
       MOCK_LLM_LATENCY_MS: "700"
+      LOG_FORMAT: json # one JSON object per line, as a log collector would read it
       SEED_PASSWORD: ${SEED_PASSWORD:-demo1234}
     depends_on:
       db:
         condition: service_healthy
     healthcheck:
+      # Readiness: database, checkpointer and migrations at head. urlopen raises on the 503.
       test:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready', timeout=4)"
       interval: 3s
-      timeout: 3s
+      timeout: 5s
       retries: 40
       start_period: 10s
 
   web:
     profiles: ["demo"]
     build: ./frontend
+    environment:
+      API_UPSTREAM: api:8000 # the api service (the image's default); nginx.conf is a template
     ports:
       - "127.0.0.1:${DEMO_PORT:-8080}:8080" # this machine only: the demo has password-free sign-in
     depends_on:
@@ -55,9 +67,9 @@ services:
         condition: service_healthy
         restart: true # nginx looks up `api` once; restart it when api is recreated
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/api/health || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/api/ready || exit 1"]
       interval: 3s
-      timeout: 3s
+      timeout: 5s
       retries: 20
 
 volumes:

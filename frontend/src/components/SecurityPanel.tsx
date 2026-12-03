@@ -8,7 +8,7 @@ import {
   type CollateralOverview,
 } from '@/api/collateral'
 import { useFacilities, type Facility } from '@/api/queries'
-import { Badge, Card, EmptyState, ErrorState, Loading } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorState, Loading, ScrollArea } from '@/components/ui'
 import { COLLATERAL_LABEL, GUARANTEES, REGISTRABLE, REVALUED, pctText } from '@/lib/collateral'
 import { countOf, formatDate, formatMoney, PRODUCT_LABEL } from '@/lib/format'
 import { isoInDays } from '@/lib/watchlist'
@@ -299,7 +299,7 @@ function Row({ item, data, companyId, onReleased }: { item: Collateral; data: Co
   const money = (v: string) => formatMoney(v, item.currency)
   return (
     <>
-      <tr className={active ? '' : 'text-slate-400'}>
+      <tr className={active ? '' : 'text-slate-500'}>
         <td className="px-3 py-2">
           <div className="font-medium">{COLLATERAL_LABEL[item.collateral_type]}</div>
           <div className="text-xs text-slate-500">
@@ -393,7 +393,9 @@ export function SecurityPanel({ companyId }: { companyId: string }) {
         {data.items.length === 0 ? (
           <EmptyState title="No security recorded" />
         ) : (
-          <div className="mt-4 overflow-x-auto">
+          // Read-only viewers (compliance, or every item released) get no buttons in the table, so the
+          // scrolling wrapper itself must take focus. Named apart from the table's caption.
+          <ScrollArea label="Security table" className="mt-4">
             <table className="w-full text-sm">
               <caption className="sr-only">Security items</caption>
               <thead className="text-left text-xs text-slate-500">
@@ -413,7 +415,7 @@ export function SecurityPanel({ companyId }: { companyId: string }) {
                 {data.items.map((i) => <Row key={i.id} item={i} data={data} companyId={companyId} onReleased={focusHeading} />)}
               </tbody>
             </table>
-          </div>
+          </ScrollArea>
         )}
       </div>
     </Card>

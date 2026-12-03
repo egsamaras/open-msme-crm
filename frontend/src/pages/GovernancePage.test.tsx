@@ -83,6 +83,16 @@ describe('GovernancePage', () => {
     expect(within(table).queryByRole('columnheader', { name: 'Illustrative cost' })).not.toBeInTheDocument()
 
     expect(screen.getByRole('table', { name: 'Decisions per action type' })).toHaveTextContent('Send an email (simulated)')
+    // Wide tables scroll sideways inside a focusable group, so the keyboard can scroll them too. The
+    // group has its own shorter name, so a screen reader does not say the table's name twice.
+    for (const [group, table] of [
+      ['Agent table', 'Decisions, runs and model usage per agent'],
+      ['Action type table', 'Decisions per action type'],
+    ] as const) {
+      const scroller = screen.getByRole('group', { name: group })
+      expect(scroller).toHaveAttribute('tabindex', '0')
+      expect(within(scroller).getByRole('table', { name: table })).toBeInTheDocument()
+    }
 
     const fields = within(screen.getByRole('list', { name: 'Most edited fields' })).getAllByRole('listitem')
     expect(fields[0]).toHaveTextContent('subject')

@@ -7,14 +7,16 @@ approval, which the account's RM (or an admin) resolves in the app. Nothing rene
 and the credit decision stay with people. An item is asked for once: a second run starts nothing
 for it. Not run by the seed or the demo reset.
 
-Prints how many proposals it started and skipped. While the proposal drafter or every agent is
-paused it starts nothing, prints why and exits with status 1; a run that fails is listed on
-stderr and the job exits with status 1 too. Before starting, it ends runs a stopped process left
-(`runtime.sweep_orphaned_runs`).
+Logs how many proposals it started and skipped (INFO). While the proposal drafter or every agent
+is paused it starts nothing, logs why (ERROR) and exits with status 1; a run that fails is logged
+(ERROR) and the job exits with status 1 too. Before starting, it ends runs a stopped process left
+(`runtime.sweep_orphaned_runs`). Any other error (the database unreachable, say) is logged as
+one ERROR line (`core/logging.run_cron_job`) and the job exits with status 1. Everything goes to
+stderr as log lines (`core/logging.py`); the job's own lines stay at INFO whatever LOG_LEVEL is,
+so the summary always shows.
 """
 
-import asyncio
-import sys
+import logging
 from typing import Any
 
 from sqlalchemy import select
@@ -22,6 +24,7 @@ from sqlalchemy import select
 from app.agents import graphs, runtime  # noqa: F401  (graphs registers the graphs)
 from app.agents.checkpointer import close_checkpointer, open_checkpointer
 from app.core.config import get_settings
+from app.core.logging import run_cron_job
 from app.db.session import dispose_engine, get_sessionmaker
 from app.models import AgentRun, Company
 from app.models.enums import ActionType, AgentRunStatus
@@ -31,6 +34,8 @@ from app.services.agent_controls import AgentPaused
 from app.services.wording import count
 
 ACTOR = "renewals_job"
+# Named, not __name__: run with `python -m` this module is `__main__`.
+logger = logging.getLogger("app.jobs.renewals")
 
 
 async def start_due(session: Any) -> tuple[list[tuple[AgentRun, dict[str, Any]]], int]:
@@ -99,15 +104,23 @@ async def main() -> None:
         try:
             waiting, skipped, failed = await run_job()
         except AgentPaused as e:
-            print(f"Renewals job started nothing. {e}.", file=sys.stderr)
+            logger.error(
+                f"Renewals job started nothing. {e}.", extra={"fields": {"reason": str(e)}}
+            )
             raise SystemExit(1) from e
         summary = (
             f"Renewals job: {count(waiting, 'task proposal')} waiting for approval, "
             f"{skipped} skipped"
         )
-        print(f"{summary}, {len(failed)} failed." if failed else f"{summary}.")
+        logger.info(
+            f"{summary}, {len(failed)} failed." if failed else f"{summary}.",
+            extra={"fields": {"waiting": waiting, "skipped": skipped, "failed": len(failed)}},
+        )
         for r in failed:
-            print(f"Proposal {r.id} (company {r.company_id}) FAILED. {_error(r)}.", file=sys.stderr)
+            logger.error(
+                f"Proposal {r.id} (company {r.company_id}) FAILED. {_error(r)}.",
+                extra={"fields": {"run_id": str(r.id), "company_id": str(r.company_id)}},
+            )
         if failed:
             raise SystemExit(1)
     finally:
@@ -116,4 +129,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run_cron_job(main, get_settings(), logger, "Renewals job")

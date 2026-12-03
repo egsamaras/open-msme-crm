@@ -29,7 +29,7 @@ or reject it, and every step is written to a tamper-evident audit trail.
 |---|---|
 | **Humans approve every consequential action** | LangGraph `interrupt()` before any write or outbound message; resume only through the approvals API. |
 | **Four-eyes on credit and compliance** | For credit memo submission, risk escalation, KYB changes (clearing a flag included), screening decisions, covenant waivers and watchlist changes the reviewer must be a different person with the right role — checked on the server. |
-| **People ask, agents draft, people approve** | A person never writes an approval directly. Asking for a change starts the proposal agent: fixed rules load the evidence and set the outcome, the model drafts only the rationale, and someone else approves. One live request per subject; a request that went stale while waiting can't be approved. |
+| **People ask, agents draft, people approve** | A person never writes an approval directly. Asking for a change starts the proposal agent: fixed rules load the evidence and set the outcome, the model drafts only the rationale, and the change waits for a person to approve it (someone other than the requester for four-eyes actions; a renewal or review task stays routine). One live request per subject; a request that went stale while waiting can't be approved. |
 | **RMs see only their own accounts** | Decided in `backend/app/services/access.py` and enforced on every route: other RMs' accounts answer 404, and credit and compliance see the whole bank. When an account changes hands, the new RM takes over the previous RM's open work; past scans stay with whoever ran them. |
 | **The LLM never does the maths** | DSCR, leverage, utilisation, covenant tests, collateral coverage and LTV, and portfolio shares come from tested `Decimal` code. Snapshots store raw inputs only, never pre-computed ratios. |
 | **Every claim is cited** | Agent outputs carry the ids of the database records they used; unknown ids are rejected. |
@@ -119,6 +119,8 @@ People do these; no agent decides them, and each step is audited.
 
 | | |
 |---|---|
+| ![The Gulf Spice deal drawer over the pipeline board: stage, document checklist, owner screening and the Draft credit memo button](docs/screenshots/pipeline.png) | ![Falcon Steel's Security tab: exposure, coverage and loan to value, a stale valuation warning and the register with haircuts](docs/screenshots/account-security.png) |
+| **Pipeline.** Stages, the deal checklist and the screening gate in one drawer. | **Collateral and LTV.** Illustrative haircuts, exposure as sanctioned limits, stale valuations flagged. |
 | ![A credit officer reviews a drafted credit memo beside ratios the system computed](docs/screenshots/credit-memo-review.png) | ![The inspection drawer: every step, tool call and cited record of an agent run](docs/screenshots/inspection-drawer.png) |
 | **Credit memo review.** Ratios are computed in code and locked; the officer edits the prose. | **Inspect any run.** Steps, tool inputs and outputs, model calls and cited records. |
 | ![Compliance reviews an ownership change found by the KYB check](docs/screenshots/kyb-review.png) | ![Meeting briefing co-pilot with talking points, gaps and rule-based product ideas](docs/screenshots/briefing.png) |
@@ -150,7 +152,7 @@ first build takes a few minutes; later starts take seconds. If port 8080 or 5432
 pick others: `DEMO_PORT=8090 POSTGRES_PORT=55432 docker compose --profile demo up -d --build`. The
 `api` container creates its own database, `crm_demo`, migrates it and seeds it the first time, then serves the API
 behind the `web` container (nginx), which serves the built frontend and streams the live agent
-traces. Mock LLM with `MOCK_LLM_LATENCY_MS=700`, so no API keys are needed and you can watch each
+traces. `web` starts once `/api/ready` says the API is ready. Mock LLM with `MOCK_LLM_LATENCY_MS=700`, so no API keys are needed and you can watch each
 run stream in. The Command centre's **Demo tour** card walks you through the
 [five-minute tour](#quick-start).
 
@@ -166,6 +168,22 @@ This is a demo shape, not a deployment: it runs with `ENVIRONMENT=development` (
 sign-in, the persona switcher, the demo tour and the in-app reset work), the development JWT
 secret, plain HTTP and demo passwords. Its ports are published on 127.0.0.1 only; keep it that
 way.
+
+**Released images.** Each release publishes `ghcr.io/egsamaras/open-msme-crm-api` and
+`open-msme-crm-web` (see [`CHANGELOG.md`](CHANGELOG.md)); they can be pulled once the first
+release is out and the maintainer has made both packages public. They are the same demo shape as above,
+but the api image starts in production mode: it refuses to start without your own `JWT_SECRET`
+(32+ characters), does not create the demo users, and creates no database (the database in
+`DATABASE_URL` must already exist, unless you set `CREATE_DATABASE=true`). The agent checkpoints
+use `DATABASE_URL` too, as a plain `postgresql://` URL; set `CHECKPOINT_DATABASE_URL` only to keep
+them in another database. The api image also defaults to `COOKIE_SECURE=true`
+(the session cookie is sent over HTTPS only, and responses carry HSTS), so serve it over HTTPS or
+set `COOKIE_SECURE=false` for plain HTTP on localhost. The web image proxies `/api` to
+`API_UPSTREAM` (host:port of the api; default `api:8000`). The api takes the client address (used
+by the sign-in limits; the audit trail keeps only a keyed hash of its network) from `X-Forwarded-For` only when the peer is in
+`FORWARDED_ALLOW_IPS` (default: the container itself); behind a proxy, set it to the proxy's
+address and make the proxy overwrite the header, never append to it. Running them for real is out of scope (see
+[Non-goals](#non-goals)); the compose demo is the supported way to try the app.
 
 ## Quick start
 
@@ -241,11 +259,12 @@ records the model cited.
 
 The scan also runs from cron: `uv run python -m app.jobs.ews_scan` (from `backend/`). While the scan, the
 early-warning review, the Proposal drafter (it makes the watchlist entries) or every agent is paused,
-it starts nothing, prints why and exits with status 1; a scan that ends FAILED (say, paused just
-after it started) also exits with status 1 and prints why. Its summary counts as waiting only the
+it starts nothing, logs why and exits with status 1; a scan that ends FAILED (say, paused just
+after it started) also exits with status 1 and logs why. Its summary counts as waiting only the
 reviews, and apart from them the watchlist proposals, that reached an approval; a review or proposal
-that failed (a blocking guard, say) is listed on stderr with its error, and the job exits with
-status 1.
+that failed (a blocking guard, say) is logged with its error, and the job exits with status 1. The
+summary and errors are log lines on stderr (text, or JSON outside development; `LOG_FORMAT`), not
+stdout.
 
 Copy `.env.example` to `.env` to change anything; every setting has a safe development default.
 The credit workflow settings (screening score, review interval and windows, valuation age, waiver
@@ -332,7 +351,8 @@ uv run ruff check . && uv run ruff format --check . && uv run mypy app && uv run
 uv run python -m app.evals --provider mock  # eval smoke check, not model evidence
 # frontend
 npm run typecheck && npm run lint && npm run test
-npm run generate:api        # regenerate TypeScript types after changing an API schema
+npm run generate:api        # regenerate openapi.json and the TypeScript types after an API change
+npm run check:api           # CI: fail if src/api/schema.d.ts is out of date
 npm run e2e                 # Playwright: real backend + frontend on a fresh crm_e2e database
 ```
 
@@ -347,8 +367,26 @@ screening decision under four-eyes, a covenant waiver, taking an account off the
 Portfolio page, and a credit decision through booking. Run
 `npx playwright install chromium` once first.
 
+API reference: http://localhost:8000/api/docs (Swagger UI) while the backend runs, or
+http://localhost:8080/api/docs in the demo. The same OpenAPI document is committed as
+[`frontend/openapi.json`](frontend/openapi.json); CI fails if it or the TypeScript types drift from
+the code. `/api/health` says the process is up; `/api/ready` checks the database, the checkpointer
+and the migrations (503 if one fails). The version comes from `backend/pyproject.toml`;
+an optional `GIT_SHA` adds the commit to `/api/info`.
+
+Logs go to stderr as text or JSON (`LOG_FORMAT`, `LOG_LEVEL`), each request with an
+`X-Request-ID`. Failed sign-ins are limited per email and per client address (`LOGIN_*`
+settings; 429 once locked). Defaults are in [`.env.example`](.env.example) and
+[SPEC 8.1](SPEC.md#81-operations).
+
 Backend tests run against a real Postgres database (`crm_test`, created by Docker Compose): they
-apply the real migrations and seed, and check that the schema matches the models.
+apply the real migrations and seed, and check that the schema matches the models. CI keeps
+`financial_math.py` at 100% coverage and shows whole-app coverage in each run's summary
+(locally: `uv run pytest --cov=app --cov-report=`, then
+`uv run coverage report --include=app/services/financial_math.py --fail-under=100` for the gate
+and `uv run coverage report --skip-empty` for the table). It also audits the
+locked dependencies (pip-audit, npm audit) and runs CodeQL; Dependabot proposes updates weekly.
+Changes are listed in [`CHANGELOG.md`](CHANGELOG.md); a version tag publishes a release.
 
 After changing an agent's card, prompt, data policy or approval rules, regenerate the agent
 register with `uv run python -m app.agents.register_doc` (from `backend/`) and commit
@@ -356,6 +394,11 @@ register with `uv run python -m app.agents.register_doc` (from `backend/`) and c
 
 [`SPEC.md`](SPEC.md) is the full specification. [`CLAUDE.md`](CLAUDE.md) holds the working rules
 for AI coding assistants (and humans) contributing to the repo.
+
+**Docs:** [contributing](CONTRIBUTING.md) · [security policy](SECURITY.md) ·
+[architecture](docs/architecture.md) · [decision records](docs/adr/README.md) ·
+[changelog](CHANGELOG.md) · [agent register](docs/AGENT_REGISTER.md) ·
+[running with a real model](docs/real-models.md).
 
 ## Roadmap
 
@@ -365,6 +408,7 @@ for AI coding assistants (and humans) contributing to the repo.
 - [x] **Phase 4 — The four agents:** briefing co-pilot, KYB intake, early-warning scan with one thread per flagged company, credit memo with four-eyes submission; Risk radar page.
 - [x] **Phase 5 — Polish:** Playwright end-to-end flows in CI, error and not-found pages, database reset command, screenshots.
 - [x] **Banking depth:** proposal agent for people's requests, owner screening, credit decisions and booking, collateral, covenant testing and waivers, watchlist, reviews and renewals, portfolio view.
+- [x] **Engineering hygiene:** structured logs with request ids, sign-in limits, security headers, health and readiness probes, dependency audits, CodeQL, Dependabot, accessibility checks, API docs, contributor and security docs, architecture and decision records, changelog and release workflow.
 
 ## Non-goals
 
@@ -376,6 +420,9 @@ for AI coding assistants (and humans) contributing to the repo.
 - Credit decisions are always made by people. The system drafts and routes; it never approves.
 - The screening list, name matching, collateral haircuts, FX rates and concentration thresholds
   are invented for the demo. Not a screening product, a collateral policy, market data or limits.
+- Not a hardened deployment: the sign-in limits live in memory in one API process, there is no
+  WAF or distributed rate limiting, and the demo is plain HTTP. Report security issues as
+  [`SECURITY.md`](SECURITY.md) explains.
 
 ## License
 

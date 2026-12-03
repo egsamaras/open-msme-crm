@@ -11,6 +11,11 @@ from psycopg_pool import AsyncConnectionPool
 
 SCHEMA = "langgraph"
 
+
+class CheckpointerNotOpened(RuntimeError):
+    pass
+
+
 _pool: AsyncConnectionPool[AsyncConnection[DictRow]] | None = None
 _saver: AsyncPostgresSaver | None = None
 
@@ -45,6 +50,15 @@ def get_checkpointer() -> AsyncPostgresSaver:
     if _saver is None:
         raise RuntimeError("Checkpointer not opened; it is opened in the FastAPI lifespan")
     return _saver
+
+
+async def ping(wait_seconds: float = 2) -> None:
+    """One `SELECT 1` through the pool (the readiness probe). Raises if the pool isn't open or
+    no connection is free within `wait_seconds`."""
+    if _pool is None:
+        raise CheckpointerNotOpened("Checkpointer not opened; it is opened in the FastAPI lifespan")
+    async with _pool.connection(timeout=wait_seconds) as conn:
+        await conn.execute("SELECT 1")
 
 
 async def clear_checkpoints() -> None:

@@ -77,7 +77,12 @@ async def _start_check(
     )
 
 
-@router.post("/upload", response_model=AgentRunSummary, status_code=status.HTTP_202_ACCEPTED)
+@router.post(
+    "/upload",
+    response_model=AgentRunSummary,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Upload a document and start its KYB check",
+)
 async def upload_document(
     background: BackgroundTasks,
     session: SessionDep,
@@ -117,7 +122,10 @@ async def upload_document(
 
 
 @router.post(
-    "/{document_id}/check", response_model=AgentRunSummary, status_code=status.HTTP_202_ACCEPTED
+    "/{document_id}/check",
+    response_model=AgentRunSummary,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Run the KYB check on a document on file",
 )
 async def check_document(
     document_id: uuid.UUID, background: BackgroundTasks, session: SessionDep, user: KybUser

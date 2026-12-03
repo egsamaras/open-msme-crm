@@ -11,6 +11,7 @@
     "lint": "oxlint",
     "test": "vitest run",
     "generate:api": "cd ../backend && uv run python -m app.export_openapi ../frontend/openapi.json && cd ../frontend && openapi-typescript openapi.json -o src/api/schema.d.ts",
+    "check:api": "openapi-typescript openapi.json -o node_modules/.cache/schema.check.d.ts && diff -u src/api/schema.d.ts node_modules/.cache/schema.check.d.ts",
     "e2e": "playwright test --project=flows",
     "screenshots": "playwright test --project=screenshots"
   },
@@ -26,6 +27,7 @@
     "tailwind-merge": "^3.7.1"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.0",
     "@playwright/test": "^1.65.1",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",

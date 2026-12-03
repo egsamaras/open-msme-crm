@@ -5,6 +5,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
+from app.core.logging import request_context
 from app.core.security import decode_access_token
 from app.db.session import get_session
 from app.models import User
@@ -18,7 +19,12 @@ async def get_optional_user(request: Request, session: SessionDep) -> User | Non
     token = request.cookies.get(get_settings().cookie_name)
     user_id = decode_access_token(token) if token else None
     user = await session.get(User, user_id) if user_id else None
-    return user if user is not None and user.is_active else None
+    if user is None or not user.is_active:
+        return None
+    ctx = request_context.get()
+    if ctx is not None:
+        ctx["user_id"] = str(user.id)  # for the request's log line
+    return user
 
 
 async def get_current_user(user: Annotated[User | None, Depends(get_optional_user)]) -> User:

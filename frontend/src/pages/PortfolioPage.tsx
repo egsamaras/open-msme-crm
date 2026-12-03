@@ -1,7 +1,7 @@
 import { Link } from 'react-router'
 import { usePortfolio, type Portfolio, type PortfolioBreakdown } from '@/api/portfolio'
 import { WatchBadge } from '@/components/WatchlistPanel'
-import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader, ScrollArea } from '@/components/ui'
 import { countOf, formatMoney, toNumber } from '@/lib/format'
 
 const PCT = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 })
@@ -42,7 +42,7 @@ function BreakdownTable({ breakdown, currency, threshold }: { breakdown: Portfol
           <h2 id={id} className="text-sm font-semibold">{breakdown.title}</h2>
           {breakdown.threshold_applies && <span className="text-xs text-slate-500">Flagged above {pct(threshold)}</span>}
         </div>
-        <div className="overflow-x-auto">
+        <ScrollArea label={`${breakdown.title} table`}>
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-left text-xs text-slate-500">
               <tr>
@@ -73,7 +73,7 @@ function BreakdownTable({ breakdown, currency, threshold }: { breakdown: Portfol
               ))}
             </tbody>
           </table>
-        </div>
+        </ScrollArea>
       </section>
     </Card>
   )

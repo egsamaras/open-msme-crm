@@ -1,11 +1,33 @@
+import re
 from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
+_GIT_SHA = re.compile(r"[0-9a-f]{7,40}")
 _DEV_SECRET = "dev-only-change-me-0123456789abcdef0123456789"
+# LOG_LEVEL / LOG_FORMAT are names other tools share: the values they commonly leave behind map to
+# the nearest of ours instead of stopping the app (anything else is still refused).
+_LOG_LEVEL_ALIASES = {"WARN": "WARNING", "CRITICAL": "ERROR", "FATAL": "ERROR", "TRACE": "DEBUG"}
+_LOG_FORMAT_ALIASES = {"console": "text", "plain": "text", "pretty": "text"}
+# libpq's connection keywords (PostgreSQL 17 docs, 32.1.2): the only query keys a plain
+# postgresql:// DSN may carry (`plain_url`).
+_LIBPQ_KEYWORDS = frozenset(
+    {
+        "host", "hostaddr", "port", "dbname", "user", "password", "passfile", "require_auth",
+        "channel_binding", "connect_timeout", "client_encoding", "options", "application_name",
+        "fallback_application_name", "keepalives", "keepalives_idle", "keepalives_interval",
+        "keepalives_count", "tcp_user_timeout", "replication", "gssencmode", "sslmode",
+        "requiressl", "sslnegotiation", "sslcompression", "sslcert", "sslkey", "sslpassword",
+        "sslcertmode", "sslrootcert", "sslcrl", "sslcrldir", "sslsni", "requirepeer",
+        "ssl_min_protocol_version", "ssl_max_protocol_version", "krbsrvname", "gsslib",
+        "gssdelegation", "service", "target_session_attrs", "load_balance_hosts",
+    }
+)  # fmt: skip
 
 
 class Settings(BaseSettings):
@@ -18,7 +40,9 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
 
     database_url: str = "postgresql+asyncpg://crm:crm@localhost:5432/crm"
-    checkpoint_database_url: str = "postgresql://crm:crm@localhost:5432/crm"
+    # psycopg 3 (LangGraph's checkpoints) wants a plain postgresql:// URL. Empty (the default)
+    # means DATABASE_URL in that form (`plain_url`), so one setting is enough for one database.
+    checkpoint_database_url: str = ""
 
     jwt_secret: str = _DEV_SECRET
     jwt_algorithm: str = "HS256"
@@ -27,6 +51,25 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
 
     cors_origins: list[str] = ["http://localhost:5173"]
+
+    # Logs (`core/logging.py`): one line per event on stderr. auto is text in development and
+    # JSON otherwise. Any case; WARN, CRITICAL, FATAL and TRACE (and console, plain, pretty for
+    # the format) are taken as the nearest value (`_LOG_LEVEL_ALIASES`).
+    log_format: Literal["auto", "json", "text"] = "auto"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # Failed sign-ins (`services/login_throttle.py`): this many failures for one email, or from
+    # one client address, within the window lock it for the lockout. In memory and per worker, so
+    # with N workers each limit is about N times higher, and a restart clears them.
+    login_throttle_enabled: bool = True
+    login_max_failures_per_email: int = Field(default=5, ge=1, le=100)
+    login_max_failures_per_ip: int = Field(default=20, ge=1, le=1000)
+    login_failure_window_seconds: int = Field(default=900, ge=1, le=86400)
+    login_lockout_seconds: int = Field(default=900, ge=1, le=86400)
+
+    # The commit the running code was built from, shown in /api/info (first 12 characters). The
+    # Docker image sets it from the GIT_SHA build argument; empty means not known.
+    git_sha: str | None = None
 
     llm_provider: Literal["mock", "anthropic", "openai_compatible", "replay"] = "mock"
     llm_model: str = "claude-sonnet-5-5"
@@ -122,6 +165,34 @@ class Settings(BaseSettings):
         # `JWT_SECRET=` in .env must never mean "sign with an empty key".
         return _DEV_SECRET if v in (None, "") else v
 
+    @field_validator("log_level", mode="before")
+    @classmethod
+    def _log_level_any_case(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        v = v.strip().upper()
+        return _LOG_LEVEL_ALIASES.get(v, v)
+
+    @field_validator("log_format", mode="before")
+    @classmethod
+    def _log_format_any_case(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        v = v.strip().lower()
+        return _LOG_FORMAT_ALIASES.get(v, v)
+
+    @field_validator("git_sha", mode="before")
+    @classmethod
+    def _git_sha_is_a_commit_id(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        v = v.strip().lower()
+        if not v:
+            return None
+        if not _GIT_SHA.fullmatch(v):
+            raise ValueError("GIT_SHA must be a hex commit id")
+        return v
+
     @field_validator(
         "llm_base_url",
         "anthropic_api_key",
@@ -141,6 +212,19 @@ class Settings(BaseSettings):
         return self.environment == "development"
 
     @model_validator(mode="after")
+    def _checkpoints_default_to_the_app_database(self) -> "Settings":
+        self.checkpoint_database_url = self.checkpoint_database_url.strip()
+        if not self.checkpoint_database_url:
+            try:
+                self.checkpoint_database_url = plain_url(self.database_url)
+            except ArgumentError:
+                # The message names the setting, never the URL (it holds the password).
+                raise ValueError(
+                    "DATABASE_URL is not a database URL (postgresql+asyncpg://user:pass@host/db)"
+                ) from None
+        return self
+
+    @model_validator(mode="after")
     def _refuse_dev_secret_in_production(self) -> "Settings":
         if self.environment == "production" and (
             self.jwt_secret == _DEV_SECRET or len(self.jwt_secret) < 32
@@ -155,6 +239,32 @@ class Settings(BaseSettings):
         if problem:
             raise ValueError(problem)
         return self
+
+
+def plain_url(url: str, database: str | None = None) -> str:
+    """The SQLAlchemy URL as a plain postgresql:// libpq DSN (for asyncpg and psycopg), optionally
+    for another database.
+
+    SQLAlchemy's asyncpg dialect takes TLS as `?ssl=require`, but in a DSN asyncpg and libpq read
+    only `sslmode` (asyncpg would send `ssl` to the server as a setting, libpq refuses it), so it
+    is renamed (`true` meaning `require`).
+
+    Every other query key that is not a libpq connection keyword is dropped: the asyncpg dialect
+    takes driver arguments in the URL (`prepared_statement_cache_size=0` behind PgBouncer,
+    `command_timeout=30`), which psycopg refuses outright and asyncpg would send to the server as
+    settings, so the derived URL would stop the app from starting."""
+    u = make_url(url).set(drivername="postgresql")
+    if database is not None:
+        u = u.set(database=database)
+    query = dict(u.query)
+    if "ssl" in query:
+        ssl = query.pop("ssl")
+        if "sslmode" not in query:
+            value = ssl[-1] if isinstance(ssl, tuple) else ssl
+            query["sslmode"] = "require" if value.lower() == "true" else value
+    query = {k: v for k, v in query.items() if k in _LIBPQ_KEYWORDS}
+    u = u.set(query=query)
+    return u.render_as_string(hide_password=False)
 
 
 def llm_config_problem(s: Settings) -> str | None:

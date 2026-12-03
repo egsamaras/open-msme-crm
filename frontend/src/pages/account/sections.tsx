@@ -39,7 +39,7 @@ import { TaskList } from '@/components/TaskList'
 import { WatchlistPanel } from '@/components/WatchlistPanel'
 import { ReviewsDueCard } from '@/components/ReviewsDueCard'
 import { useAppInfo, useMe } from '@/auth'
-import { Badge, Card, EmptyState, ErrorState, Loading } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorState, Loading, ScrollArea } from '@/components/ui'
 import {
   dayCount,
   daysUntil,
@@ -278,7 +278,7 @@ export function FinancialsTab({ account }: Props) {
               </Section>
             </div>
             <Section title="Ratios" aside={<span className="text-xs text-slate-500">Computed from raw inputs, never stored</span>}>
-              <div className="overflow-x-auto">
+              <ScrollArea label="Ratios table">
                 <table className="w-full text-right text-sm tabular-nums">
                   <thead className="text-xs uppercase tracking-wide text-slate-500">
                     <tr>
@@ -310,7 +310,7 @@ export function FinancialsTab({ account }: Props) {
                     })}
                   </tbody>
                 </table>
-              </div>
+              </ScrollArea>
             </Section>
           </div>
         )

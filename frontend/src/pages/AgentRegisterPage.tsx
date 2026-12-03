@@ -9,7 +9,7 @@ import {
   type LlmTask,
 } from '@/api/agents'
 import { useMe } from '@/auth'
-import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader, ScrollArea } from '@/components/ui'
 import { ACTION_LABEL } from '@/lib/agents'
 import { formatDateTime, ROLE_LABEL, titleCase } from '@/lib/format'
 
@@ -231,7 +231,7 @@ function AgentCardView({ card, control, admin, onPause }: {
           {card.proposes.length === 0 ? (
             <p className="text-slate-500">None: nothing it produces needs an approval.</p>
           ) : (
-            <div className="overflow-x-auto">
+            <ScrollArea label="Action table">
               <table className="w-full text-left" aria-label={`Actions ${card.title} may propose`}>
                 <thead className="text-xs text-slate-500">
                   <tr>
@@ -243,7 +243,7 @@ function AgentCardView({ card, control, admin, onPause }: {
                 <tbody className="divide-y divide-slate-100">
                   {card.proposes.map((p) => (
                     <tr key={p.action}>
-                      <td className="py-1.5 pr-3">{ACTION_LABEL[p.action] ?? titleCase(p.action)} <code className="text-xs text-slate-400">{p.action}</code></td>
+                      <td className="py-1.5 pr-3">{ACTION_LABEL[p.action] ?? titleCase(p.action)} <code className="text-xs text-slate-500">{p.action}</code></td>
                       <td className="py-1.5 pr-3">
                         {roleList(p.approval_roles)}
                         {p.proposer_roles && p.proposer_roles.length > 0 && (
@@ -259,7 +259,7 @@ function AgentCardView({ card, control, admin, onPause }: {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollArea>
           )}
         </Section>
 

@@ -12,10 +12,11 @@ from typing import Any
 
 from langgraph.graph import StateGraph
 from langgraph.types import Command
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, event, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session, SessionTransaction
 
 from app.agents import cards
 from app.agents.cards import AgentCard
@@ -23,6 +24,7 @@ from app.agents.checkpointer import get_checkpointer
 from app.agents.context import AgentContext, Tracer, reset_context, set_context
 from app.agents.hitl import APPROVED, approval_actions
 from app.agents.llm import get_llm
+from app.core.logging import error_fields, log_event, safe_text
 from app.db.session import get_sessionmaker
 from app.models import AgentRun, ApprovalItem, AuditEvent
 from app.models.agents import INFLIGHT_INDEX
@@ -216,7 +218,8 @@ async def fail_stale_runs(
     orphaned proposal run stops holding its subject (`INFLIGHT_INDEX`) and stops counting as
     asked for (`proposals.ever_proposed`). Their PENDING approval items are closed
     (`close_orphaned_items`). Only runs about `subject_key`, and only runs on `deal_id` (a credit
-    memo run has no subject key), when given. The caller commits. Returns the ids it failed."""
+    memo run has no subject key), when given. The caller commits; `agent_run.orphaned` is
+    logged then, never for a sweep that rolls back. Returns the ids it failed."""
     stmt = (
         select(AgentRun)
         .where(
@@ -248,7 +251,36 @@ async def fail_stale_runs(
         await session.flush()
         await close_orphaned_items(session, failed)
         await record_apply_failures(session, failed)
+        # Logged when the caller commits, never before: a start refused after the sweep (a
+        # pause, "already proposed") rolls it back, and the runs are still RUNNING.
+        session.info.setdefault(_ORPHANED_KEY, []).extend(failed)
     return failed
+
+
+# `fail_stale_runs` notes the runs it failed on the session; `agent_run.orphaned` is logged once
+# they are committed, and forgotten if the transaction rolls back instead.
+_ORPHANED_KEY = "orphaned_run_ids"
+
+
+@event.listens_for(Session, "after_commit")
+def _log_committed_orphans(session: Session) -> None:
+    failed = session.info.pop(_ORPHANED_KEY, None)
+    if failed:
+        log_event(
+            logger,
+            logging.WARNING,
+            "agent_run.orphaned",
+            count=len(failed),
+            run_ids=[str(i) for i in failed],
+        )
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _forget_rolled_back_orphans(session: Session, transaction: SessionTransaction) -> None:
+    # After a commit `after_commit` has already taken them; otherwise the outer transaction
+    # rolled back (or closed uncommitted) and the runs were never failed.
+    if transaction.parent is None and not transaction.nested:
+        session.info.pop(_ORPHANED_KEY, None)
 
 
 async def sweep_orphaned_runs() -> list[uuid.UUID]:
@@ -424,19 +456,21 @@ async def keep_alive(
                 await task
 
 
-async def _claim(run_id: uuid.UUID) -> AgentRunStatus | None:
+async def _claim(run_id: uuid.UUID) -> tuple[AgentRunStatus | None, str | None]:
     """Take the run for `execute`: under the row lock, a RUNNING run is touched (so the sweep
     skips it) and RUNNING is returned. A run that is no longer RUNNING (the orphan sweep failed it
-    while it was queued) is left as it is and its status returned; None when there is no run."""
+    while it was queued) is left as it is and its status returned; None when there is no run.
+    Also returns the run's agent, for its log lines."""
     async with get_sessionmaker()() as session:
         run = await session.get(AgentRun, run_id, with_for_update=True)
         if run is None:
-            return None
+            return None, None
         if run.status != AgentRunStatus.RUNNING:
-            return run.status
+            return run.status, run.agent_name
         run.updated_at = utcnow()
+        agent_name = run.agent_name
         await session.commit()
-        return AgentRunStatus.RUNNING
+        return AgentRunStatus.RUNNING, agent_name
 
 
 async def _flush(
@@ -444,7 +478,9 @@ async def _flush(
     tracer: Tracer,
     status: AgentRunStatus | None = None,
     result: dict[str, Any] | None = None,
-) -> None:
+) -> AgentRunStatus:
+    """Write the tracer's events, and `status` and `result` if given. Returns the run's status
+    as committed: FAILED, not `status`, when the run had already failed elsewhere."""
     # Taken off the tracer only once committed, so a failed write loses no events.
     pending = len(tracer.events)
     events = tracer.events[:pending]
@@ -470,8 +506,10 @@ async def _flush(
             run.status = status
             if status in TERMINAL:
                 run.finished_at = utcnow()
+        kept = run.status
         await session.commit()
     del tracer.events[:pending]
+    return kept
 
 
 async def _context(run_id: uuid.UUID, tracer: Tracer) -> AgentContext:
@@ -524,15 +562,19 @@ async def execute(run_id: uuid.UUID, graph_input: dict[str, Any] | Command[Any])
     RUNNING when its turn comes (failed by the orphan sweep while queued) is not run: its status
     is returned as it is. Never raises, so a caller driving a queue of runs carries on."""
     try:
-        claimed = await _claim(run_id)
+        claimed, graph = await _claim(run_id)
     except Exception:  # left RUNNING: the orphan sweep ends it once it goes stale
         logger.exception("Could not claim agent run %s", run_id)
         return AgentRunStatus.FAILED
     if claimed != AgentRunStatus.RUNNING:
         return claimed or AgentRunStatus.FAILED
+    if not isinstance(graph_input, Command):
+        log_event(logger, logging.INFO, "agent_run.started", run_id=str(run_id), graph=graph)
+    started = time.perf_counter()
     tracer = Tracer()
     status = AgentRunStatus.RUNNING
     result: dict[str, Any] | None = None
+    error: Exception | None = None
     async with keep_alive([run_id]):
         try:
             ctx = await _context(run_id, tracer)
@@ -542,24 +584,59 @@ async def execute(run_id: uuid.UUID, graph_input: dict[str, Any] | Command[Any])
             finally:
                 reset_context(token)
         except Exception as e:
-            tracer.add("error", error=type(e).__name__, message=str(e)[:500])
+            tracer.add("error", error=type(e).__name__, message=safe_text(str(e), 500))
             status = AgentRunStatus.FAILED
+            error = e
     try:
-        await _flush(run_id, tracer, status, result)
+        # What the run is now, which the log line reports: FAILED if it failed elsewhere meanwhile.
+        status = await _flush(run_id, tracer, status, result)
     except Exception as e:
         # e.g. the in-flight index refusing AWAITING_APPROVAL: end the run FAILED instead.
         logger.exception("Could not record the end of agent run %s", run_id)
-        tracer.add("error", error=type(e).__name__, message=str(e)[:500])
+        tracer.add("error", error=type(e).__name__, message=safe_text(str(e), 500))
         try:
             await _flush(run_id, tracer, AgentRunStatus.FAILED)
         except Exception:
             logger.exception("Could not mark agent run %s failed", run_id)
         status = AgentRunStatus.FAILED
+        error = error or e
     try:
         await _close_items_if_failed(run_id)
     except Exception:  # left PENDING: the approve check still refuses it
         logger.exception("Could not close the approval items of agent run %s", run_id)
+    _log_end(run_id, graph, status, error, started)
     return status
+
+
+_END_EVENTS = {
+    AgentRunStatus.AWAITING_APPROVAL: "agent_run.interrupted",
+    AgentRunStatus.COMPLETED: "agent_run.completed",
+    AgentRunStatus.REJECTED: "agent_run.rejected",
+    AgentRunStatus.FAILED: "agent_run.failed",
+}
+
+
+def _log_end(
+    run_id: uuid.UUID,
+    graph: str | None,
+    status: AgentRunStatus,
+    error: Exception | None,
+    started: float,
+) -> None:
+    """How `execute` left the run: ids, the status and the time only (never results or trace)."""
+    fields: dict[str, Any] = {
+        "run_id": str(run_id),
+        "graph": graph,
+        "ms": int((time.perf_counter() - started) * 1000),
+    }
+    if status == AgentRunStatus.FAILED:
+        if error is not None:
+            fields |= error_fields(error)
+        else:  # it finished, but had been marked failed meanwhile (`_flush`)
+            fields |= {"error_type": "AlreadyFailed", "error": "Marked failed while it ran"}
+        log_event(logger, logging.WARNING, "agent_run.failed", **fields)
+    else:
+        log_event(logger, logging.INFO, _END_EVENTS.get(status, "agent_run.ended"), **fields)
 
 
 async def resume(
@@ -568,5 +645,24 @@ async def resume(
     """Resume a paused run with a reviewer's decision. Only the approvals API calls this."""
     tracer = Tracer()
     tracer.add("resume", decision=decision, reviewer_id=str(reviewer_id))
-    await _flush(run_id, tracer, AgentRunStatus.RUNNING)
+    if await _flush(run_id, tracer, AgentRunStatus.RUNNING) != AgentRunStatus.RUNNING:
+        # Failed elsewhere meanwhile (the orphan sweep): it stays failed and is not run.
+        log_event(
+            logger,
+            logging.WARNING,
+            "agent_run.resume_refused",
+            run_id=str(run_id),
+            decision=decision,
+            reviewer_id=str(reviewer_id),
+            status=AgentRunStatus.FAILED.value,
+        )
+        return AgentRunStatus.FAILED
+    log_event(
+        logger,
+        logging.INFO,
+        "agent_run.resumed",
+        run_id=str(run_id),
+        decision=decision,
+        reviewer_id=str(reviewer_id),
+    )
     return await execute(run_id, Command(resume={"decision": decision, "payload": payload}))

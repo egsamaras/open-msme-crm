@@ -15,11 +15,22 @@ docker compose --profile demo logs -f api   # entrypoint and API logs
 
 The `demo` profile (`backend/Dockerfile`, `frontend/Dockerfile` + `frontend/nginx.conf`) runs the
 API in development mode with the mock LLM against its own `crm_demo` database (the entrypoint runs
-`python -m app.db.create`, `alembic upgrade head` and `python -m app.db.seed --if-empty`, so a
-restart keeps changes); ports are bound to 127.0.0.1 because development mode signs anyone in
+`python -m app.db.create` only in development or with `CREATE_DATABASE=true` (elsewhere the
+database must already exist), `alembic upgrade head` and, only when `ENVIRONMENT=development`,
+`python -m app.db.seed --if-empty`, so a restart keeps changes); the image itself defaults to
+`ENVIRONMENT=production` (a released image needs a real `JWT_SECRET` and never seeds), and compose
+sets development; ports are bound to 127.0.0.1 because development mode signs anyone in
 without a password; nginx proxies `/api` and must keep
 `/api/agent-runs/{id}/stream` unbuffered. A demo shape, not a deployment. A new SSE path needs its
-own unbuffered location there. `down -v` deletes the shared `pgdata` volume, so it wipes `crm` and
+own unbuffered location there. A location that serves the SPA must `include` the security headers
+(`frontend/nginx-security-headers.conf`: `add_header` in a location drops the inherited ones); the
+`/api/` locations must not (FastAPI sets its own CSP), and they overwrite `X-Forwarded-For` with
+`$remote_addr` for the sign-in throttle and pass `X-Request-ID $request_id` (nginx's access log
+drops query strings and shares that id with the API line; the server block's `error_log` stays at
+`emerg` because request errors end with the query string). uvicorn trusts `X-Forwarded-For` only
+from `FORWARDED_ALLOW_IPS` (`docker-entrypoint.sh` defaults to 127.0.0.1,::1; compose sets `*`
+for the api service, safe only because it publishes no port: never add an api port with it). The
+api image defaults to `COOKIE_SECURE=true`; compose sets false for plain HTTP. API docs are at `/api/docs`. `down -v` deletes the shared `pgdata` volume, so it wipes `crm` and
 `crm_test` too; to start only the demo over, use **Reset demo data** in the app. The
 `.dockerignore` files keep `.venv`, `node_modules`, `.env*`, tests and iCloud conflict copies
 (`* 2`, `* 2.*`) out of the build context; the frontend keeps `e2e/` because `npm run build`
@@ -39,7 +50,9 @@ uv run python -m app.db.reset --yes         # wipe, migrate and seed DATABASE_UR
 uv run python -m app.agents.register_doc    # regenerate docs/AGENT_REGISTER.md (CI: --check)
 uv run uvicorn app.main:app --reload --port 8000
 uv run ruff check . && uv run ruff format --check . && uv run mypy app && uv run pytest
-uv run pytest --cov=app.services.financial_math --cov-fail-under=100   # CI gate: maths stays at 100%
+uv run pytest --cov=app --cov-report=      # as CI: measure the whole app once (writes .coverage)
+uv run coverage report --include=app/services/financial_math.py --fail-under=100   # CI gate: maths stays at 100%
+uv run coverage report --skip-empty         # whole-app table from the same run, as CI's summary (no threshold)
 uv run python -m app.evals --provider mock  # eval cases, no DB (no flag = configured LLM_PROVIDER)
 ```
 
@@ -49,10 +62,15 @@ Frontend (run from `frontend/`):
 npm install
 npm run dev                                 # http://localhost:5173, proxies /api to :8000
 npm run generate:api                        # exports OpenAPI from the backend code; no server needed
+npm run check:api                           # CI: src/api/schema.d.ts matches openapi.json
 npm run typecheck && npm run lint && npm run test   # lint = oxlint
 npm run e2e                                 # Playwright, own crm_e2e DB and ports 8100/5180
 npm run screenshots                         # regenerate docs/screenshots from a fresh DB
 ```
+
+`npm run screenshots` writes every PNG in `docs/screenshots`; `tests/test_screenshots.py` checks
+that the spec, the folder and the README gallery list the same images, each with its own alt text.
+A new shot needs all three. Look at each image before committing it.
 
 E2E specs live in `frontend/e2e/`, run one at a time in file order on a shared, freshly reset
 database. Find elements by role and accessible name (approval cards are `article`s named
@@ -62,17 +80,35 @@ so a spec after it (`08-governance.spec.ts`) starts from a fresh seed and may as
 anything that needs 01-06's data goes before 07. The banking-depth flows (09-12) also run on
 that seed, after 08, and touch different accounts (Marina Cafe, Oasis Clinics, Pearl Bay Foods,
 Nakheel Dates, Sadaf Build). A spec that pauses an agent lifts every pause in
-`afterEach` (`liftPauses` in `e2e/helpers.ts`).
+`afterEach` (`liftPauses` in `e2e/helpers.ts`). `13-accessibility.spec.ts` runs last and scans the
+main pages, tabs and drawers with axe (`e2e/a11y.ts`; it uses Dunes Freight, the Oasis Clinics
+deal and Gulf Spice's KYB check (compliance pass), so a new spec leaves those alone). WCAG 2.1
+A/AA serious or critical axe findings fail it; fix the component, never disable a rule. Text on white or `slate-50` is `slate-500` or darker (`slate-400` only for `aria-hidden`
+icons); a wide table with nothing focusable inside goes in `ScrollArea` (`components/ui.tsx`).
 
 ## Rules that are easy to get wrong
 
+- **Logging.** Use `logging.getLogger(__name__)` with `log_event` / `extra={"fields": …}`; ids and
+  counts only. Never log document text, prompt or answer text, payloads, trace events, query
+  strings, emails typed at sign-in, passwords, tokens or settings values; exception text goes
+  through `core.logging.safe_text` / `error_fields` (capped, SQL parameters removed; the engine
+  uses `hide_parameters=True`). Request lines come from `RequestContextMiddleware`
+  (`X-Request-ID`); middlewares are pure ASGI, never `BaseHTTPMiddleware` (it buffers the SSE
+  stream). The cron jobs log their summary and errors the same way; tests read them with `caplog`.
+- **Sign-in throttle.** `services/login_throttle.py` counts failed sign-ins only, per email and
+  per client address, in memory in one process (`app.state.login_throttle`; each `create_app()`
+  gets a fresh one, so tests don't share counts). A lock answers 429 with `Retry-After` before any
+  password hashing. Audit `auth.login_failed` (reason and `client_ref`, a keyed hash of the
+  client's /24 or /48 network) and `auth.locked`; never log or audit the address, the password,
+  or the email typed for an unknown user (the chain cannot forget a row). Unknown emails still
+  check a dummy hash, so timing doesn't show which emails exist. One process is the documented shape (ADR 0008).
 - **Money:** `Decimal` in Python, `Numeric(18, 2)` / `Numeric(10, 4)` in the database. Never `float`.
   Financial snapshots store raw inputs only; ratios come from `app/services/financial_math.py`.
 - **LLMs never compute numbers.** They narrate values produced by deterministic code.
 - **Two Postgres drivers.** SQLAlchemy uses `postgresql+asyncpg://`. The LangGraph checkpointer uses
   psycopg 3: `AsyncConnectionPool(conninfo, kwargs={"autocommit": True, "prepare_threshold": 0,
-  "row_factory": dict_row})`, `options=-c search_path=langgraph`, and `await checkpointer.setup()` in
-  the FastAPI lifespan.
+  "row_factory": dict_row})`, `options=-c search_path=langgraph`. `open_checkpointer` (called from the FastAPI lifespan) creates
+  the `langgraph` schema first, then `await saver.setup()` creates the tables in it.
 - **Alembic only manages the `public` schema.** Keep the `include_name` filter in
   `migrations/env.py`. Never edit an applied migration; add a new one.
 - **HITL nodes:** `propose_*` (idempotent upsert of the ApprovalItem) → `await_*` (only `interrupt()`,
@@ -386,7 +422,41 @@ Nakheel Dates, Sadaf Build). A spec that pauses an agent lifts every pause in
   belongs in `failure_kind`. `GOVERNANCE_COST_PER_1K_TOKENS` (default unset) is an illustrative
   price only, and the UI must say so.
 - **Frontend types come from the API.** Change the Pydantic schema, then run `npm run generate:api`.
-  Never hand-write duplicate types.
+  Never hand-write duplicate types. CI checks both generated files: pytest
+  `test_frontend_openapi_json_matches_the_backend` (openapi.json against the code, also byte-stable
+  across hash seeds) and `npm run check:api` (schema.d.ts against openapi.json). A new route tag
+  needs an entry in `main.OPENAPI_TAGS` (a test checks); a route that starts a run or changes
+  state gets a short `summary=`. Never put `GIT_SHA` in the FastAPI version.
+- **Probes and version.** `/api/health` is liveness and must not touch the database;
+  `/api/ready` (database, checkpointer, Alembic head; 503 when one fails) is what the compose
+  health checks and the Playwright webServer wait on. A readiness `detail` is a fixed phrase or an
+  exception class name, never the message (it can hold the DSN). The version lives only in
+  `backend/pyproject.toml` (`core/version.py` reads it; the image copies the file);
+  `frontend/package.json` must carry the same one (a test checks). `GIT_SHA` is optional.
+- **CI, audits and releases.** CI measures the whole app once (`--cov=app`), gates only
+  `financial_math.py` at 100% from that run and writes the whole-app table to the job summary
+  (no threshold). The `security` job runs pip-audit on the locked runtime set and
+  `npm audit --omit=dev --audit-level=high`; either failing fails the job (dev-tool audits only
+  report). No check is required on `main` (no branch protection or ruleset), so a red job does
+  not stop a merge on its own; never describe the checks as blocking a merge unless the
+  maintainer adds a ruleset. A pip
+  advisory with no fix gets `--ignore-vuln <ID>` in `ci.yml` with the reason and a review date;
+  an npm one gets a line in `.github/npm-audit-waivers.txt` (GHSA id, review date, reason; read by
+  `.github/scripts/npm_audit_gate.py`, which fails on an expired line), and an npm `overrides`
+  entry only when a fixed version exists. Never drop the step. CI also runs weekly (schedule) so
+  the audits see new advisories. CodeQL (`codeql.yml`) and Dependabot
+  (`.github/dependabot.yml`) need no local action. Python stays on 3.12: a move to a new minor
+  version is made by hand; digest updates of the base images come from Dependabot.
+  Releases: a `vX.Y.Z` tag runs `release.yml` (tag = pyproject version, the tagged commit on
+  `main` with every ci.yml job green, checked by `.github/scripts/ci_passed.py`; notes from
+  `CHANGELOG.md` via `.github/scripts/changelog_section.py`, images to GHCR, GitHub release).
+  Its actions are pinned to commit SHAs with a `# vX.Y.Z` comment; keep them pinned.
+  Add user-visible changes under `## [Unreleased]` in `CHANGELOG.md`; to release, the maintainer
+  bumps `backend/pyproject.toml` and `frontend/package.json`, then runs `uv lock` (backend),
+  `npm install --package-lock-only` and `npm run generate:api` (frontend) so `uv.lock`,
+  `package-lock.json` and `openapi.json` carry the same version (see CONTRIBUTING "Releases"),
+  and renames that section. Never tag, push a tag or run the release from
+  an agent. `tests/test_repo_automation.py` guards the workflow permissions and gates.
 - Thin route handlers; logic lives in `app/services/` and `app/agents/`.
 - Synthetic data only. No real names of banks, customers or people in seed data.
 
@@ -398,9 +468,30 @@ Nakheel Dates, Sadaf Build). A spec that pauses an agent lifts every pause in
 `WATCHLIST_REVIEW_DAYS`, `WATCHLIST_REPROPOSE_DAYS` (defaults and meaning in `.env.example` and
 SPEC 8).
 
+## Operations settings
+
+`LOG_FORMAT`, `LOG_LEVEL`, `LOGIN_THROTTLE_ENABLED`, `LOGIN_MAX_FAILURES_PER_EMAIL`,
+`LOGIN_MAX_FAILURES_PER_IP`, `LOGIN_FAILURE_WINDOW_SECONDS`, `LOGIN_LOCKOUT_SECONDS` and
+`GIT_SHA` (defaults and meaning in `.env.example` and SPEC 8.1).
+
 ## Working rules
 
 - Plan before multi-file changes; name the files you'll touch.
 - Run the full check line for whatever you changed before saying a task is done.
 - New setting, script or port → update `.env.example`, this file and the README in the same change.
 - Keep diffs focused; don't refactor unrelated code.
+- Docs: `docs/architecture.md` draws the middleware order, the approval loop, the proposal graph's
+  node names and the audit chain; change a diagram when you change what it shows
+  (`tests/test_docs.py` checks the links and anchors). A decision that changes how the system
+  works gets a new record in `docs/adr/` (template in its README), never an edit to an accepted
+  one. Contributor-facing rules go in `CONTRIBUTING.md`. `SECURITY.md` sends reports to GitHub
+  private vulnerability reporting (fallback: a detail-free issue, then a draft advisory); never put
+  a personal email address in the repo.
+- **Maintainer-only repo settings** (GitHub writes; an agent never makes them, only reminds):
+  turn on private vulnerability reporting (Settings, Code security) so `SECURITY.md`'s button
+  works; optionally add a ruleset on `main` requiring every `ci.yml` job (`backend`,
+  `frontend`, `security`, `e2e`, `docker-demo`) and the CodeQL checks as GitHub names them
+  (`Analyze (python)`, `Analyze (javascript-typescript)`, `Analyze (actions)`; the job id
+  `analyze` never reports as a check), and only then call them merge-blocking in the docs;
+  after the first release, set the `open-msme-crm-api` and `open-msme-crm-web` packages to public
+  and check each is linked to the repo (a first GHCR push from `GITHUB_TOKEN` is private).

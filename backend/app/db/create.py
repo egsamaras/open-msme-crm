@@ -11,20 +11,22 @@ import asyncio
 import asyncpg
 from sqlalchemy.engine import make_url
 
-from app.core.config import get_settings
-
-
-def plain_url(url: str, database: str | None = None) -> str:
-    """The SQLAlchemy URL as a plain postgresql:// DSN for asyncpg, optionally for another db."""
-    u = make_url(url).set(drivername="postgresql")
-    if database is not None:
-        u = u.set(database=database)
-    return u.render_as_string(hide_password=False)
+from app.core.config import get_settings, plain_url
 
 
 async def ensure_database(url: str) -> bool:
-    """Create the URL's database if missing. Returns True when it was created."""
+    """Create the URL's database if missing. Returns True when it was created.
+
+    It connects to the database itself first, and only when that database does not exist to the
+    `postgres` maintenance database, which a managed Postgres role often may not use."""
     name = make_url(url).database
+    try:
+        conn = await asyncpg.connect(plain_url(url))
+    except asyncpg.InvalidCatalogNameError:
+        pass
+    else:
+        await conn.close()
+        return False
     admin = await asyncpg.connect(plain_url(url, "postgres"))
     try:
         if await admin.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", name):

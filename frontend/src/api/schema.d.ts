@@ -182,7 +182,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Clear Kyb Flag
+         * Ask for a KYB flag to be cleared
          * @description Ask for a flagged account's KYB flag to be cleared. The account's RM, compliance or an
          *     admin may ask; a compliance officer or admin other than the requester approves. The status
          *     it goes to (Verified, or Pending renewal if a key document is close to expiry) is worked out
@@ -205,7 +205,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Review Task
+         * Ask for a credit review preparation task
          * @description Ask for a task to prepare the annual credit review falling within
          *     CREDIT_REVIEW_WINDOW_DAYS. Once per account and review date. Who asks and approves as for the
          *     renewal task.
@@ -227,7 +227,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Watchlist
+         * Ask for an account to go on the watchlist
          * @description Ask for the account to go on the watchlist (WATCH or REMEDIAL) with an action plan and a
          *     next review date. The account's RM, a credit officer or an admin may ask; a credit officer or
          *     admin other than the requester approves, and may change the level, plan and date.
@@ -249,7 +249,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Watchlist Exit
+         * Ask for an account to come off the watchlist
          * @description Ask for the account to come off the watchlist. Refused while a high or critical alert is
          *     open or a covenant's latest test is breached and not waived. The account's RM, a credit
          *     officer or an admin may ask; a credit officer or admin other than the requester approves.
@@ -333,7 +333,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Runs */
+        /** List agent runs you can see */
         get: operations["list_runs"];
         put?: never;
         post?: never;
@@ -350,7 +350,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Run */
+        /** Get an agent run with its trace */
         get: operations["get_run"];
         put?: never;
         post?: never;
@@ -368,9 +368,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Stream Run
-         * @description Server-Sent Events: trace events as they're written, then the final status. Ends with an
-         *     `error` event instead if you lose access to the run meanwhile.
+         * Stream an agent run's trace as Server-Sent Events
+         * @description Server-Sent Events. `trace` events carry each trace event as it is written (JSON). The
+         *     stream ends with one `status` event (`{"status": ...}`) once the run waits for approval or
+         *     has finished, or with an `error` event if you lose access to the run meanwhile. It also
+         *     stops after about 5 minutes; open it again to go on.
          */
         get: operations["stream_run"];
         put?: never;
@@ -391,7 +393,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start Briefing
+         * Start a meeting briefing
          * @description Read-only briefing for a client meeting. Follow its progress on the run's /stream.
          */
         post: operations["start_briefing"];
@@ -411,7 +413,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start Cam
+         * Start a credit memo draft
          * @description Draft a credit memo for a deal in underwriting. A credit officer reviews it (four-eyes).
          */
         post: operations["start_cam"];
@@ -492,7 +494,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Start Ews Scan
+         * Start an early-warning portfolio scan
          * @description Scan the accounts the user may see. Each company with new signals gets its own review and
          *     approval.
          */
@@ -530,7 +532,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Approvals */
+        /** List approval items you can see */
         get: operations["list_approvals"];
         put?: never;
         post?: never;
@@ -547,7 +549,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Count Approvals */
+        /** Count pending approval items */
         get: operations["count_approvals"];
         put?: never;
         post?: never;
@@ -564,7 +566,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Approval */
+        /** Get one approval item */
         get: operations["get_approval"];
         put?: never;
         post?: never;
@@ -583,7 +585,19 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Resolve Approval */
+        /**
+         * Approve, edit-and-approve or reject a proposal
+         * @description Record the decision and resume the paused agent run, which applies the action (or not).
+         *
+         *     - `APPROVE` with a `payload` that differs from the proposal is recorded as edited and
+         *       approved; only the fields the action allows may change (422 otherwise).
+         *     - `REJECT` needs a `note` saying why (422 without one). Rejecting always works.
+         *     - 403 when you may not review it: the wrong role, or you started the run and the action
+         *       is four-eyes.
+         *     - 409 when it is already resolved; when approving and the item is stale (the card's
+         *       `approve_blocker`); when approving while the agent is paused; and when approving a draft
+         *       with guard warnings without `acknowledge_warnings` set.
+         */
         post: operations["resolve_approval"];
         delete?: never;
         options?: never;
@@ -671,7 +685,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Login */
+        /**
+         * Login
+         * @description Sign in. Failed attempts are audited (`auth.login_failed`, never the email typed or the
+         *     password); too many for one email or from one address lock them for a while
+         *     (`auth.locked`, then 429 with Retry-After), see `services/login_throttle.py`.
+         */
         post: operations["login"];
         delete?: never;
         options?: never;
@@ -783,7 +802,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Covenant Waiver
+         * Ask for a covenant waiver
          * @description Ask for a breached covenant test to be waived until a date (after today, at most
          *     COVENANT_WAIVER_MAX_DAYS ahead). The waiver covers this test and the covenant's later breached
          *     tests up to that day. The account's RM, a credit officer or an admin may ask; a credit officer
@@ -968,7 +987,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload Document
+         * Upload a document and start its KYB check
          * @description Store a document (pending) and start its KYB check. Its text is treated as untrusted.
          */
         post: operations["upload_document"];
@@ -988,7 +1007,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Check Document
+         * Run the KYB check on a document on file
          * @description Run the KYB check on a document already on file.
          */
         post: operations["check_document"];
@@ -1069,7 +1088,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Renewal Task
+         * Ask for a renewal preparation task
          * @description Ask for a task to prepare the renewal pack of a facility maturing within
          *     RENEWAL_WINDOW_DAYS. The title, due date (14 days before maturity) and assignee (the account's
          *     RM) are fixed. Once per facility and maturity date. The account's RM, a credit officer or an
@@ -1132,7 +1151,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Health */
+        /**
+         * Liveness: the process answers
+         * @description Touches nothing else, the database included, so a database outage doesn't get the
+         *     process restarted. Use `/api/ready` to know whether it can serve requests.
+         */
         get: operations["health"];
         put?: never;
         post?: never;
@@ -1209,6 +1232,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness: database, checkpointer and migrations
+         * @description Readiness, for health checks and load balancers: the database answers, the LangGraph
+         *     checkpointer's pool answers and the database is at the migrations this code expects. The
+         *     checks run at once, each limited to 2 seconds. 503 with the same body when one fails. No
+         *     sign-in.
+         */
+        get: operations["ready"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/renewals": {
         parameters: {
             query?: never;
@@ -1257,7 +1303,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Propose Screening Decision
+         * Ask for a screening match decision
          * @description Ask for a possible screening match to be recorded as a true match or a false positive.
          *     A compliance officer or admin asks; another compliance officer or admin approves. Hidden
          *     from RMs, like every screening detail.
@@ -1728,10 +1774,20 @@ export interface components {
             dev_persona_switch: boolean;
             /** Environment */
             environment: string;
+            /**
+             * Git Sha
+             * @description The first 12 characters of the commit it was built from, when known (GIT_SHA)
+             */
+            git_sha: string | null;
             /** Llm Model */
             llm_model: string | null;
             /** Llm Provider */
             llm_provider: string;
+            /**
+             * Version
+             * @description The app's version, from backend/pyproject.toml
+             */
+            version: string;
         };
         /** ApprovalCount */
         ApprovalCount: {
@@ -3355,6 +3411,39 @@ export interface components {
              */
             proposer_roles?: components["schemas"]["Role"][];
         };
+        /** ReadyCheck */
+        ReadyCheck: {
+            /**
+             * Detail
+             * @description Why it failed, as a fixed phrase (never an error message); null when ok
+             */
+            detail: string | null;
+            /**
+             * Ms
+             * @description How long the check took, in milliseconds
+             */
+            ms: number;
+            /** Ok */
+            ok: boolean;
+        };
+        /**
+         * ReadyOut
+         * @description Readiness: 200 when every check passed, 503 with the same body when one did not.
+         */
+        ReadyOut: {
+            /**
+             * Checks
+             * @description By check name: database, checkpointer and migrations
+             */
+            checks: {
+                [key: string]: components["schemas"]["ReadyCheck"];
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "not_ready";
+        };
         /** ResolveIn */
         ResolveIn: {
             /**
@@ -4551,7 +4640,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/event-stream": unknown;
                 };
             };
             /** @description Validation Error */
@@ -5819,6 +5908,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PortfolioOut"];
+                };
+            };
+        };
+    };
+    ready: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyOut"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReadyOut"];
                 };
             };
         };

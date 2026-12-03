@@ -1,0 +1,81 @@
+# Dependency update PRs. The maintainer reviews and merges each one by hand: CI (tests, e2e,
+# audits, CodeQL) must pass first, and nothing is merged automatically.
+# Minor and patch updates come grouped; a major update comes as its own PR. No custom labels:
+# Dependabot then applies (and creates) its own `dependencies` and per-ecosystem labels.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /backend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    # Dependabot's group `dependency-type` filter does not support uv, so the split is by name.
+    # python-dev: tools only the checks use (backend/pyproject.toml [dependency-groups] dev).
+    # httpx and pyyaml are in that group too but stay with the runtime group: the app's own
+    # dependencies (langchain-*, langgraph) load them, so a bump there is a runtime change.
+    # Keep these patterns in step with the dev group when it changes.
+    groups:
+      python-dev:
+        patterns: ["pytest", "pytest-*", "ruff", "mypy"]
+        update-types: [minor, patch]
+      python-minor-patch:
+        patterns: ["*"]
+        exclude-patterns: ["pytest", "pytest-*", "ruff", "mypy"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      npm-dev:
+        dependency-type: development
+        update-types: [minor, patch]
+      npm-runtime:
+        dependency-type: production
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Base images in backend/Dockerfile (uv, python) and frontend/Dockerfile (node, nginx), pinned
+  # by digest: a PR moves the tag and digest together, and a new digest alone (a rebuilt base with
+  # security fixes) also comes as a PR. Python stays on 3.12, the version mypy and ruff target.
+  # nginx stays on its stable branch: stable minors are even (1.30) and mainline minors odd
+  # (1.31), so a minor tag update would move the web image to mainline. Only digest and patch
+  # updates come as PRs; the move to the next stable branch (1.32) is made by hand.
+  - package-ecosystem: docker
+    directories: [/backend, /frontend]
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: node
+        update-types: [version-update:semver-major]
+      - dependency-name: nginxinc/nginx-unprivileged
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: python
+        update-types: [version-update:semver-major, version-update:semver-minor]
+
+  # Postgres stays on 16 (SPEC 2): minor image updates only.
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    ignore:
+      - dependency-name: postgres
+        update-types: [version-update:semver-major]

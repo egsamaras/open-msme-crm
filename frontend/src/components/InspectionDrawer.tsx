@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { useAgentRun, type TraceEvent } from '@/api/agents'
 import { CamView, type Cam } from '@/components/CamView'
-import { Badge, ErrorState, Loading } from '@/components/ui'
+import { Badge, ErrorState, Loading, ScrollArea } from '@/components/ui'
 import { AGENT_LABEL, RUN_TONE, shortHash } from '@/lib/agents'
 import { countOf, titleCase } from '@/lib/format'
 
@@ -11,11 +11,12 @@ function time(iso: string): string {
   return new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-function Json({ value }: { value: unknown }) {
+/** Long JSON scrolls inside a focusable group, so keyboard users can reach all of it. */
+function Json({ value, label }: { value: unknown; label: string }) {
   return (
-    <pre className="mt-1 max-h-48 overflow-auto rounded-md bg-slate-50 p-2 text-xs leading-relaxed text-slate-700">
-      {JSON.stringify(value, null, 2)}
-    </pre>
+    <ScrollArea label={label} className="mt-1 max-h-48 overflow-auto rounded-md bg-slate-50 p-2">
+      <pre className="text-xs leading-relaxed text-slate-700">{JSON.stringify(value, null, 2)}</pre>
+    </ScrollArea>
   )
 }
 
@@ -25,7 +26,7 @@ function Step({ icon, title, at, label, children }: { icon: ReactNode; title: Re
       <span className="absolute left-0 top-0.5 grid size-6 place-items-center rounded-full bg-white ring-1 ring-slate-200">{icon}</span>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="font-medium">{title}</span>
-        <span className="text-xs tabular-nums text-slate-400">{time(at)}</span>
+        <span className="text-xs tabular-nums text-slate-500">{time(at)}</span>
       </div>
       {children}
     </li>
@@ -56,9 +57,10 @@ const num = (v: unknown): number | null => (typeof v === 'number' ? v : null)
 function TracedText({ label, text, chars }: { label: string; text: unknown; chars: unknown }) {
   const value = typeof text === 'string' ? text : null
   const full = num(chars)
+  const id = useId()
   return (
     <div>
-      <p className="font-medium text-slate-700">{label}</p>
+      <p id={id} className="font-medium text-slate-700">{label}</p>
       {value === null ? (
         <p className="text-slate-500">Not recorded.</p>
       ) : (
@@ -66,7 +68,10 @@ function TracedText({ label, text, chars }: { label: string; text: unknown; char
           {full !== null && full > value.length && (
             <p className="text-amber-800">Truncated: showing the first {value.length.toLocaleString('en-GB')} of {full.toLocaleString('en-GB')} characters.</p>
           )}
-          <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded-md bg-slate-50 p-2 leading-relaxed text-slate-700">{value || '(empty)'}</pre>
+          {/* A long answer scrolls inside a focusable group named by the label above, so keyboard users can reach all of it. */}
+          <ScrollArea labelledBy={id} className="mt-1 max-h-64 overflow-auto rounded-md bg-slate-50 p-2">
+            <pre className="whitespace-pre-wrap leading-relaxed text-slate-700">{value || '(empty)'}</pre>
+          </ScrollArea>
         </>
       )}
     </div>
@@ -167,21 +172,21 @@ function LlmStep({ e }: { e: TraceEvent }) {
       <dl className="mt-0.5 grid grid-cols-[auto_1fr] gap-x-2 text-xs text-slate-600">
         {attempt && (
           <>
-            <dt className="text-slate-400">Attempt</dt>
+            <dt className="text-slate-500">Attempt</dt>
             <dd>{attempt.replace(/^Attempt /, '')}{outcome && OUTCOME[outcome] ? ` · ${OUTCOME[outcome]}` : ''}</dd>
           </>
         )}
         {str(e.prompt_id) && (
           <>
-            <dt className="text-slate-400">Prompt</dt>
+            <dt className="text-slate-500">Prompt</dt>
             <dd>{String(e.prompt_id)} v{String(e.prompt_version)} · <code title={str(e.prompt_hash) ?? undefined}>{shortHash(str(e.prompt_hash))}</code></dd>
           </>
         )}
-        <dt className="text-slate-400">Model</dt>
+        <dt className="text-slate-500">Model</dt>
         <dd>{provider}{model && model !== provider ? ` · ${model}` : ''} · {params(e)}</dd>
         {usage.length > 0 && (
           <>
-            <dt className="text-slate-400">Usage</dt>
+            <dt className="text-slate-500">Usage</dt>
             <dd>{usage.join(' · ')}</dd>
           </>
         )}
@@ -284,7 +289,7 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
               <Step key={key} at={e.at} icon={<Wrench className="size-3.5 text-slate-600" />} title={<>Tool: <code className="text-xs">{String(e.name)}</code></>}>
                 <details className="text-xs">
                   <summary className="cursor-pointer text-slate-500">Input and output</summary>
-                  <Json value={{ input: e.input, output: e.output }} />
+                  <Json label={`Input and output of ${String(e.name)}`} value={{ input: e.input, output: e.output }} />
                 </details>
               </Step>
             )

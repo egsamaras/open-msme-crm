@@ -34,6 +34,7 @@ dev = [
     "ruff>=0.8",
     "mypy>=1.13",
     "pytest-cov>=7.1.0",
+    "pyyaml>=6.0",
 ]
 
 [tool.uv]
@@ -56,6 +57,11 @@ packages = ["app"]
 [[tool.mypy.overrides]]
 module = ["asyncpg.*"]
 ignore_missing_imports = true
+
+[tool.coverage.run]
+# SQLAlchemy's async engine runs the driver calls inside greenlets; without this the lines they run
+# are missed and the whole-app summary under-reports.
+concurrency = ["greenlet", "thread"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

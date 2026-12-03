@@ -39,7 +39,8 @@ Monorepo: `/backend`, `/frontend`, root `docker-compose.yml`.
 
 **Frontend** — React 19, TypeScript (strict), Vite, React Router, Tailwind CSS v4, shadcn/ui-style
 components, lucide-react icons, Recharts, TanStack Query, and a typed client generated from the
-backend's `/openapi.json` with `openapi-typescript` + `openapi-fetch`.
+backend's OpenAPI schema (served at `/api/openapi.json`, with Swagger UI at `/api/docs`) with
+`openapi-typescript` + `openapi-fetch`.
 
 **Tests** — pytest + pytest-asyncio + httpx against a real Postgres test database; Vitest; Playwright
 for end-to-end flows (Phase 5).
@@ -145,8 +146,9 @@ QAR); the default is set by `DEFAULT_CURRENCY`.
 
 ### LangGraph tables
 
-The checkpointer's tables live in a separate Postgres schema, `langgraph`, created by
-`checkpointer.setup()`. Alembic's `env.py` only manages the `public` schema (`include_name` /
+The checkpointer's tables live in a separate Postgres schema, `langgraph`. `open_checkpointer`
+(`app/agents/checkpointer.py`) creates the schema before the pool pins `search_path` to it, and
+the saver's `setup()` then creates the tables inside it. Alembic's `env.py` only manages the `public` schema (`include_name` /
 `include_object` filters), so autogenerate never proposes dropping checkpointer tables.
 
 ---
@@ -173,8 +175,9 @@ Five LangGraph workflows (plus a development-only demo agent), checkpointed with
      take it off the watchlist, a renewal or annual-review task) they start a run of graph 5,
      `proposal`, through a route under `/api/.../proposal(s)`. Deterministic code loads the
      evidence and sets the outcome; the model writes only a rationale; the change goes through the
-     same three nodes. The requester started the run, so they are its initiator and four-eyes
-     (rule 2) stops them approving it. `ApprovalOut.origin` says `PERSON`, `SYSTEM` (a scheduled
+     same three nodes. The requester started the run, so they are its initiator; for the four-eyes
+     actions, rule 2 stops them approving it (a `CREATE_TASK` stays routine, see rule 2).
+     `ApprovalOut.origin` says `PERSON`, `SYSTEM` (a scheduled
      check through the proposal graph: the scan's watchlist proposals and the renewals job's task
      proposals) or `AGENT`, and the card says who asked.
    - **One live request per subject.** Each `proposal` run has a `subject_key`
@@ -423,7 +426,7 @@ Five LangGraph workflows (plus a development-only demo agent), checkpointed with
     when, and each pause and resume writes an `AuditEvent` (`agent.paused`, `agent.resumed`) on
     the hash chain. **Enforced in code:** `runtime.create_run`, the single place a run starts,
     refuses a paused agent (or any, under the global pause) with `AgentPaused`, which every start
-    route answers with 503 and its reason; the cron scan prints the reason to stderr and exits
+    route answers with 503 and its reason; the cron scan logs the reason (stderr) and exits
     with status 1, as it does when a started scan ends FAILED. A graph that starts child runs is
     blocked while any of them is paused, so the portfolio scan does not start while the
     early-warning review or the proposal drafter (its watchlist proposals) is paused, and it never half-runs: a pause that lands after a scan
@@ -519,8 +522,8 @@ audited (`screening.run`). Demo-grade matching, not a screening product.
 
 **Graph 3 — Early-warning portfolio scan**
 `POST /api/agents/ews-scan` (button) and a CLI entry point for cron
-(`uv run python -m app.jobs.ews_scan`). The CLI prints a summary that counts as waiting only the
-child reviews in `AWAITING_APPROVAL`, lists each `FAILED` child review with its error on stderr,
+(`uv run python -m app.jobs.ews_scan`). The CLI logs (stderr, 8.1) a summary that counts as waiting
+only the child reviews in `AWAITING_APPROVAL`, logs each `FAILED` child review with its error,
 and exits with status 1 when the scan was not started (a pause), ended `FAILED`, or any child
 review failed; otherwise 0.
 Parent graph: `scan_portfolio` (deterministic rules) → `create_ews_records` (idempotent: an
@@ -710,6 +713,10 @@ approval inherits the run's guard warnings and model fingerprint.
 
 ## 5. Screens
 
+The main pages, tabs and drawers have no serious or critical axe findings under the WCAG 2.1 A/AA
+rules, for each persona (RM, credit, compliance, admin); `13-accessibility.spec.ts` fails on any. Moderate and minor findings do not fail it, and axe
+covers only part of WCAG, so this is an automated check, not a conformance claim.
+
 1. **Command centre** (`/`) — KPIs over the accounts the user can see (accounts and markets, average
    utilisation, KYB attention, open EWS alerts), a "proposals need your approval" banner linking to
    the queue when any wait for them, and the user's open tasks with "add task" (a manual task on any
@@ -881,13 +888,18 @@ Each phase ends with all checks in CLAUDE.md green and a short summary, then sto
   covenant testing dates, reviews and renewals due, and the Portfolio page; Playwright flows for
   the flag, a screening match, a waiver, a watchlist removal, the Portfolio page and a decision
   through booking.
+- **Engineering hygiene.** Structured logs with request ids, sign-in limits and security headers,
+  liveness and readiness probes with one version source, dependency audits, CodeQL and
+  Dependabot, contributor and security docs with an architecture overview and decision records,
+  a changelog and a release workflow, axe accessibility checks, and API docs at `/api/docs`.
 
 ---
 
 ## 8. Configuration
 
 All settings come from environment variables via `pydantic-settings`; `.env.example` lists every one.
-Key ones: `ENVIRONMENT`, `DATABASE_URL`, `CHECKPOINT_DATABASE_URL`, `JWT_SECRET`,
+Key ones: `ENVIRONMENT`, `DATABASE_URL`, `CHECKPOINT_DATABASE_URL` (optional; defaults to
+`DATABASE_URL` as a plain `postgresql://` URL), `JWT_SECRET`,
 `LLM_PROVIDER` (`mock` | `anthropic` | `openai_compatible` | `replay`), `LLM_CASSETTE_DIR`
 (required for `replay`), `LLM_RECORD_CASSETTES` (a folder; `anthropic` and `openai_compatible`
 only; refused in production), `MOCK_LLM_LATENCY_MS` (mock pacing for
@@ -903,8 +915,9 @@ for `openai_compatible` only, with the schema written into the system prompt), `
 `PORTFOLIO_OBLIGOR_LIMIT_PCT` (10), EWS thresholds (with `COLLATERAL_VALUATION_MAX_MONTHS` (12)),
 `COVENANT_WAIVER_MAX_DAYS` (180), `WATCHLIST_PERSIST_DAYS`, `WATCHLIST_REVIEW_DAYS` and
 `WATCHLIST_REPROPOSE_DAYS` (30 each), `GOVERNANCE_COST_PER_1K_TOKENS` (an illustrative price
-per 1,000 tokens for the Governance page, unset by default, never a real price). The kill switch
-is data (`agent_controls`), not a setting.
+per 1,000 tokens for the Governance page, unset by default, never a real price), and the
+operations settings in 8.1 (`LOG_FORMAT`, `LOG_LEVEL`, the five `LOGIN_*` settings and `GIT_SHA`).
+The kill switch is data (`agent_controls`), not a setting.
 
 Development only (`ENVIRONMENT=development`; every one answers 404 otherwise): one-click sign-in
 as a seeded persona on the login page (`GET /api/auth/personas`, `POST /api/auth/dev-switch`,
@@ -913,6 +926,52 @@ every `public` table but `alembic_version`, clears the LangGraph threads and see
 the caller signed in), the demo tour (`GET /api/dev/tour`) and "review as" on approvals.
 `docker compose --profile demo up -d --build` runs the whole app this way, with the mock LLM and
 `MOCK_LLM_LATENCY_MS=700`, against its own `crm_demo` database.
+
+### 8.1 Operations
+
+How the API runs, what it logs and how it is released. One API process is the documented
+shape (`docs/adr/0008-single-process-operations.md`); `docs/architecture.md` draws the request
+path.
+
+Logs: `LOG_FORMAT` (`auto`, the default: text in development, JSON otherwise; or `json`, `text`)
+and `LOG_LEVEL` (`INFO`). One line per event on stderr, with ids and counts only; each request
+gets an `X-Request-ID` (a short plain incoming one is kept) that its log lines and the agent runs
+it starts carry. Failed sign-ins: `LOGIN_THROTTLE_ENABLED` (true), `LOGIN_MAX_FAILURES_PER_EMAIL`
+(5), `LOGIN_MAX_FAILURES_PER_IP` (20), `LOGIN_FAILURE_WINDOW_SECONDS` (900) and
+`LOGIN_LOCKOUT_SECONDS` (900): reaching a limit locks that email or address (429 with
+`Retry-After`); an IPv6 client is counted per /64, an IPv4-mapped one as its IPv4 address. Each
+failure is audited as `auth.login_failed` (the reason and `client_ref`, a keyed hash (HMAC with
+`JWT_SECRET`) of the client's /24 or /48 network, never the address, since the chain cannot forget
+a row; never the email typed or the password either) and each lock once as `auth.locked`. The counts live in
+memory per worker, so with N workers each limit is about N times higher and a restart clears them.
+Every API response carries `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and a
+strict `Content-Security-Policy` (relaxed only for the docs pages), plus HSTS when
+`COOKIE_SECURE=true` (the api image's default; compose sets false for plain HTTP); the demo's
+nginx sets its own CSP for the SPA. An unhandled error answers a JSON 500 with `request_id` and the
+same headers. The client address comes from `X-Forwarded-For` only when the peer is in
+`FORWARDED_ALLOW_IPS` (default 127.0.0.1,::1; the demo trusts nginx, which overwrites the header),
+and a value that is not an IP address is counted and audited as `unknown`.
+
+Probes and version: `GET /api/health` is liveness and touches nothing else, the database included.
+`GET /api/ready` is readiness: the database, the checkpointer's pool and the Alembic revision (at
+the code's head) are checked at once, each within 2 seconds; 200 with `status: ready`, or 503 with
+`status: not_ready` and each check's `ok`, `ms` and `detail` (a fixed phrase or an error class,
+never an error message). Both are public; the compose health checks and Playwright wait on
+`/api/ready`. The version is set once, in `backend/pyproject.toml` (`frontend/package.json` must
+match; a test checks), and shown in `/api/info` and the OpenAPI document. `GIT_SHA` (optional, a
+hex commit id; the Docker image takes it as a build argument) is shown in `/api/info` cut to 12
+characters and never in the OpenAPI document. API docs: Swagger UI at `/api/docs`, ReDoc at
+`/api/redoc`; every tag has a description and the key routes a summary. The committed
+`frontend/openapi.json` and `src/api/schema.d.ts` are checked in CI against the code.
+
+Releases: a `vX.Y.Z` tag that equals the pyproject version publishes the api and web images to
+GHCR (`ghcr.io/<owner>/open-msme-crm-api` and `-web`) and a GitHub release whose notes are that
+version's `CHANGELOG.md` section, with `openapi.json` attached. The api image defaults to
+`ENVIRONMENT=production`: it refuses to start without a 32-character `JWT_SECRET` and seeds
+nothing (the demo users share one password); the compose demo sets development. The images are
+the demo shape, not a hardened deployment (section 9). A first GHCR push is private; the maintainer makes both
+packages public once, after the first release. The release runs only for a commit on `main`
+whose ci.yml jobs all passed, and its actions are pinned to commit SHAs.
 
 ---
 
@@ -927,3 +986,5 @@ the caller signed in), the demo tour (`GET /api/dev/tour`) and "review as" on ap
 - Screening, haircuts, FX rates and concentration thresholds are illustrative: a fictional list,
   demo-grade name matching, invented tables. Not a screening product, a collateral policy, market
   data or limits.
+- Not a hardened deployment: the sign-in limits are in memory in one worker, there is no WAF and
+  no distributed rate limiting, and the demo is plain HTTP (8.1).

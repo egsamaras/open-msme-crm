@@ -53,7 +53,8 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   await expect(sent).toContainText('Edited and approved by Layla Rahman')
   // The decided card shows the reviewer's change, field by field (the server's diff).
   const changes = sent.getByRole('region', { name: 'What the reviewer changed' })
-  await expect(changes.getByRole('listitem', { name: 'Changed subject' })).toContainText('Approved: Quick catch-up this week?')
+  const subject = changes.getByRole('listitem', { name: 'Changed subject' })
+  await expect(subject.getByRole('group', { name: 'Approved' })).toHaveText('Quick catch-up this week?')
 
   // The approved email's simulated copy, opened on the account's Interactions tab.
   await sent.getByRole('link', { name: 'View simulated email' }).click()

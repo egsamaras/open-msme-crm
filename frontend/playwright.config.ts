@@ -12,6 +12,9 @@ const backendEnv = {
   LLM_PROVIDER: 'mock',
   MOCK_LLM_LATENCY_MS: '0', // no demo pacing in tests or screenshots, whatever .env says
   CORS_ORIGINS: `["http://localhost:${WEB_PORT}"]`,
+  // Playwright prints a web server's stderr, where the backend logs one line per request; at
+  // WARNING the test output keeps real warnings and errors without that per-request noise.
+  LOG_LEVEL: 'WARNING',
 }
 
 export default defineConfig({
@@ -37,7 +40,7 @@ export default defineConfig({
     {
       command: `uv run python -m app.db.reset --yes && uv run uvicorn app.main:app --port ${API_PORT}`,
       cwd: '../backend',
-      url: `http://localhost:${API_PORT}/api/health`,
+      url: `http://localhost:${API_PORT}/api/ready`,
       env: backendEnv,
       reuseExistingServer: false,
       timeout: 120_000,

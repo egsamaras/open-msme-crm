@@ -467,10 +467,11 @@ async def test_instructions_inside_a_document_are_just_data(
     assert item["action_type"] == "FLAG_KYB" and item["can_review"] is False
 
     await login(client, "compliance@demo.local")
-    await client.post(
+    r = await client.post(
         f"/api/approvals/{item['id']}/resolve",
         json={"decision": "REJECT", "note": "Garbage upload; deleting and asking for the real one"},
     )
+    assert r.status_code == 200, r.text
     session.expire_all()
     after = {
         o.full_name: o.ownership_pct
