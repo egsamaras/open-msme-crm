@@ -862,6 +862,7 @@ async def test_the_review_task_follows_the_entry(
     assert removal["closed_task_ids"] == [str(remedial.id)]
 
 
+@pytest.mark.usefixtures("server_errors_answer_500")
 async def test_an_approval_whose_resume_never_started_frees_its_subject_after_the_sweep(
     client: AsyncClient,
     other: AsyncClient,
@@ -882,8 +883,8 @@ async def test_an_approval_whose_resume_never_started_frees_its_subject_after_th
 
     monkeypatch.setattr(runtime, "resume", lost)
     await login(other, "credit@demo.local")
-    with pytest.raises(ConnectionError):
-        await other.post(f"/api/approvals/{item['id']}/resolve", json={"decision": "APPROVE"})
+    r = await other.post(f"/api/approvals/{item['id']}/resolve", json={"decision": "APPROVE"})
+    assert r.status_code == 500  # logged with its traceback by `RequestContextMiddleware`
     monkeypatch.undo()
 
     session.expire_all()

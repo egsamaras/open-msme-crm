@@ -1111,6 +1111,18 @@
             "title": "Environment",
             "type": "string"
           },
+          "git_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first 12 characters of the commit it was built from, when known (GIT_SHA)",
+            "title": "Git Sha"
+          },
           "llm_model": {
             "anyOf": [
               {
@@ -1125,9 +1137,16 @@
           "llm_provider": {
             "title": "Llm Provider",
             "type": "string"
+          },
+          "version": {
+            "description": "The app's version, from backend/pyproject.toml",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
+          "version",
+          "git_sha",
           "environment",
           "llm_provider",
           "llm_model",
@@ -5258,6 +5277,65 @@
         "title": "ProposedActionOut",
         "type": "object"
       },
+      "ReadyCheck": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed, as a fixed phrase (never an error message); null when ok",
+            "title": "Detail"
+          },
+          "ms": {
+            "description": "How long the check took, in milliseconds",
+            "title": "Ms",
+            "type": "integer"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "ms",
+          "detail"
+        ],
+        "title": "ReadyCheck",
+        "type": "object"
+      },
+      "ReadyOut": {
+        "description": "Readiness: 200 when every check passed, 503 with the same body when one did not.",
+        "properties": {
+          "checks": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReadyCheck"
+            },
+            "description": "By check name: database, checkpointer and migrations",
+            "title": "Checks",
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "not_ready"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "ReadyOut",
+        "type": "object"
+      },
       "ResolveIn": {
         "properties": {
           "acknowledge_warnings": {
@@ -6358,6 +6436,7 @@
     }
   },
   "info": {
+    "description": "An agentic CRM for MSME corporate banking. Agents draft and propose; every change they propose\nwaits for a person to approve it.\n\n- **Synthetic data only.** Every company, person and figure is made up.\n- **Sign-in** sets an HttpOnly session cookie (`POST /api/auth/login`); send it with each call.\n- **Mock LLM by default** (`LLM_PROVIDER=mock`): the real graphs run with fixed model answers.\n- The full specification is `SPEC.md` in the repository.\n",
     "title": "Open MSME CRM",
     "version": "0.1.0"
   },
@@ -6968,7 +7047,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Clear Kyb Flag",
+        "summary": "Ask for a KYB flag to be cleared",
         "tags": [
           "proposals"
         ]
@@ -7022,7 +7101,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Review Task",
+        "summary": "Ask for a credit review preparation task",
         "tags": [
           "proposals"
         ]
@@ -7076,7 +7155,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Watchlist",
+        "summary": "Ask for an account to go on the watchlist",
         "tags": [
           "proposals"
         ]
@@ -7130,7 +7209,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Watchlist Exit",
+        "summary": "Ask for an account to come off the watchlist",
         "tags": [
           "proposals"
         ]
@@ -7432,7 +7511,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "List Runs",
+        "summary": "List agent runs you can see",
         "tags": [
           "agents"
         ]
@@ -7475,7 +7554,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Get Run",
+        "summary": "Get an agent run with its trace",
         "tags": [
           "agents"
         ]
@@ -7483,7 +7562,7 @@
     },
     "/api/agent-runs/{run_id}/stream": {
       "get": {
-        "description": "Server-Sent Events: trace events as they're written, then the final status. Ends with an\n`error` event instead if you lose access to the run meanwhile.",
+        "description": "Server-Sent Events. `trace` events carry each trace event as it is written (JSON). The\nstream ends with one `status` event (`{\"status\": ...}`) once the run waits for approval or\nhas finished, or with an `error` event if you lose access to the run meanwhile. It also\nstops after about 5 minutes; open it again to go on.",
         "operationId": "stream_run",
         "parameters": [
           {
@@ -7500,9 +7579,7 @@
         "responses": {
           "200": {
             "content": {
-              "application/json": {
-                "schema": {}
-              }
+              "text/event-stream": {}
             },
             "description": "Successful Response"
           },
@@ -7517,7 +7594,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Stream Run",
+        "summary": "Stream an agent run's trace as Server-Sent Events",
         "tags": [
           "agents"
         ]
@@ -7561,7 +7638,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Start Briefing",
+        "summary": "Start a meeting briefing",
         "tags": [
           "agents"
         ]
@@ -7605,7 +7682,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Start Cam",
+        "summary": "Start a credit memo draft",
         "tags": [
           "agents"
         ]
@@ -7737,7 +7814,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Start Ews Scan",
+        "summary": "Start an early-warning portfolio scan",
         "tags": [
           "risk"
         ]
@@ -7819,7 +7896,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "List Approvals",
+        "summary": "List approval items you can see",
         "tags": [
           "agents"
         ]
@@ -7840,7 +7917,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Count Approvals",
+        "summary": "Count pending approval items",
         "tags": [
           "agents"
         ]
@@ -7883,7 +7960,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Get Approval",
+        "summary": "Get one approval item",
         "tags": [
           "agents"
         ]
@@ -7891,6 +7968,7 @@
     },
     "/api/approvals/{approval_id}/resolve": {
       "post": {
+        "description": "Record the decision and resume the paused agent run, which applies the action (or not).\n\n- `APPROVE` with a `payload` that differs from the proposal is recorded as edited and\n  approved; only the fields the action allows may change (422 otherwise).\n- `REJECT` needs a `note` saying why (422 without one). Rejecting always works.\n- 403 when you may not review it: the wrong role, or you started the run and the action\n  is four-eyes.\n- 409 when it is already resolved; when approving and the item is stale (the card's\n  `approve_blocker`); when approving while the agent is paused; and when approving a draft\n  with guard warnings without `acknowledge_warnings` set.",
         "operationId": "resolve_approval",
         "parameters": [
           {
@@ -7936,7 +8014,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Resolve Approval",
+        "summary": "Approve, edit-and-approve or reject a proposal",
         "tags": [
           "agents"
         ]
@@ -8097,6 +8175,7 @@
     },
     "/api/auth/login": {
       "post": {
+        "description": "Sign in. Failed attempts are audited (`auth.login_failed`, never the email typed or the\npassword); too many for one email or from one address lock them for a while\n(`auth.locked`, then 429 with Retry-After), see `services/login_throttle.py`.",
         "operationId": "login",
         "requestBody": {
           "content": {
@@ -8321,7 +8400,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Covenant Waiver",
+        "summary": "Ask for a covenant waiver",
         "tags": [
           "proposals"
         ]
@@ -8843,7 +8922,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Upload Document",
+        "summary": "Upload a document and start its KYB check",
         "tags": [
           "documents"
         ]
@@ -8887,7 +8966,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Check Document",
+        "summary": "Run the KYB check on a document on file",
         "tags": [
           "documents"
         ]
@@ -9100,7 +9179,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Renewal Task",
+        "summary": "Ask for a renewal preparation task",
         "tags": [
           "proposals"
         ]
@@ -9206,6 +9285,7 @@
     },
     "/api/health": {
       "get": {
+        "description": "Touches nothing else, the database included, so a database outage doesn't get the\nprocess restarted. Use `/api/ready` to know whether it can serve requests.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -9223,7 +9303,7 @@
             "description": "Successful Response"
           }
         },
-        "summary": "Health",
+        "summary": "Liveness: the process answers",
         "tags": [
           "system"
         ]
@@ -9337,6 +9417,38 @@
         "summary": "Get Portfolio",
         "tags": [
           "portfolio"
+        ]
+      }
+    },
+    "/api/ready": {
+      "get": {
+        "description": "Readiness, for health checks and load balancers: the database answers, the LangGraph\ncheckpointer's pool answers and the database is at the migrations this code expects. The\nchecks run at once, each limited to 2 seconds. 503 with the same body when one fails. No\nsign-in.",
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadyOut"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Readiness: database, checkpointer and migrations",
+        "tags": [
+          "system"
         ]
       }
     },
@@ -9486,7 +9598,7 @@
             "description": "Validation Error"
           }
         },
-        "summary": "Propose Screening Decision",
+        "summary": "Ask for a screening match decision",
         "tags": [
           "proposals"
         ]
@@ -9649,5 +9761,71 @@
         ]
       }
     }
-  }
+  },
+  "tags": [
+    {
+      "description": "Liveness, readiness, app info and audit chain checks.",
+      "name": "system"
+    },
+    {
+      "description": "Sign in and out, the current session, persona switching.",
+      "name": "auth"
+    },
+    {
+      "description": "Account 360: companies, facilities, financials, documents, interactions.",
+      "name": "accounts"
+    },
+    {
+      "description": "The pipeline: deals, stages, credit decisions and booking.",
+      "name": "deals"
+    },
+    {
+      "description": "Upload documents and run the KYB check on them.",
+      "name": "documents"
+    },
+    {
+      "description": "Tasks for RMs and reviewers.",
+      "name": "tasks"
+    },
+    {
+      "description": "Agent runs, their live trace stream, approvals and the kill switch. Every state change waits for a person: see `POST /api/approvals/{approval_id}/resolve`.",
+      "name": "agents"
+    },
+    {
+      "description": "Early-warning signals and the portfolio scan.",
+      "name": "risk"
+    },
+    {
+      "description": "A person asks for a change; a proposal run gathers the evidence and the change waits for approval (by someone other than the requester for four-eyes actions).",
+      "name": "proposals"
+    },
+    {
+      "description": "Owner screening against a fictional test list.",
+      "name": "screening"
+    },
+    {
+      "description": "Collateral, valuations and loan-to-value.",
+      "name": "collateral"
+    },
+    {
+      "description": "Covenants and their tests. A waiver is asked for as a proposal.",
+      "name": "covenants"
+    },
+    {
+      "description": "Reviews and renewals coming due, and recording a review.",
+      "name": "renewals"
+    },
+    {
+      "description": "Concentration by industry, country, product and obligor.",
+      "name": "portfolio"
+    },
+    {
+      "description": "Approval rates, guard warnings and model usage.",
+      "name": "governance"
+    },
+    {
+      "description": "Development-mode helpers for the demo. Off in production.",
+      "name": "dev"
+    }
+  ]
 }

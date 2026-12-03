@@ -128,6 +128,10 @@ describe('AgentRegisterPage', () => {
     renderPage(() => json(200, { agents: [CAM] }))
     const card = await screen.findByRole('article', { name: 'Credit memo drafter' })
     const actions = within(card).getByRole('table', { name: 'Actions Credit memo drafter may propose' })
+    // It scrolls sideways inside a focusable group with its own shorter name (not the table's again).
+    const scroller = within(card).getByRole('group', { name: 'Action table' })
+    expect(scroller).toHaveAttribute('tabindex', '0')
+    expect(within(scroller).getByRole('table')).toBe(actions)
     const row = within(actions).getByRole('row', { name: /Submit a credit memo/ })
     expect(row).toHaveTextContent('Credit officer or Admin')
     expect(row).toHaveTextContent('Yes, not the initiator')

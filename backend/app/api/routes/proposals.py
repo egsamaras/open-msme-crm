@@ -35,6 +35,7 @@ router = APIRouter(tags=["proposals"])
     "/api/accounts/{company_id}/proposals/clear-kyb-flag",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a KYB flag to be cleared",
 )
 async def propose_clear_kyb_flag(
     company_id: uuid.UUID,
@@ -54,6 +55,7 @@ async def propose_clear_kyb_flag(
     "/api/screening-results/{result_id}/proposal",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a screening match decision",
 )
 async def propose_screening_decision(
     result_id: uuid.UUID,
@@ -74,6 +76,7 @@ async def propose_screening_decision(
     "/api/covenant-tests/{test_id}/waiver-proposal",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a covenant waiver",
 )
 async def propose_covenant_waiver(
     test_id: uuid.UUID,
@@ -102,6 +105,7 @@ async def propose_covenant_waiver(
     "/api/accounts/{company_id}/proposals/watchlist",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for an account to go on the watchlist",
 )
 async def propose_watchlist(
     company_id: uuid.UUID,
@@ -126,6 +130,7 @@ async def propose_watchlist(
     "/api/accounts/{company_id}/proposals/watchlist-exit",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for an account to come off the watchlist",
 )
 async def propose_watchlist_exit(
     company_id: uuid.UUID,
@@ -146,6 +151,7 @@ async def propose_watchlist_exit(
     "/api/facilities/{facility_id}/proposals/renewal-task",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a renewal preparation task",
 )
 async def propose_renewal_task(
     facility_id: uuid.UUID,
@@ -166,6 +172,7 @@ async def propose_renewal_task(
     "/api/accounts/{company_id}/proposals/review-task",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Ask for a credit review preparation task",
 )
 async def propose_review_task(
     company_id: uuid.UUID,

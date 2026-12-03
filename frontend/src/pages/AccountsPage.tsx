@@ -18,7 +18,7 @@ const DESCRIPTION: Record<Role, string> = {
 }
 
 function Expiry({ date }: { date: string | null | undefined }) {
-  if (!date) return <span className="text-slate-400">—</span>
+  if (!date) return <span className="text-slate-500">—</span>
   const days = daysUntil(date)
   if (days > 30) return <span className="whitespace-nowrap">{formatDate(date)}</span>
   // The state is in words as well as colour, the same words as on the account's Documents tab.
@@ -152,11 +152,11 @@ export function AccountsPage() {
                       {a.watch_status && a.watch_status !== 'STANDARD' ? (
                         <WatchBadge status={a.watch_status} />
                       ) : (
-                        <span className="text-slate-400">—</span>
+                        <span className="text-slate-500">—</span>
                       )}
                     </td>
                     <td className="px-3 py-3">
-                      {a.open_ews > 0 ? <Badge tone="bad">{a.open_ews} open</Badge> : <span className="text-slate-400">—</span>}
+                      {a.open_ews > 0 ? <Badge tone="bad">{a.open_ews} open</Badge> : <span className="text-slate-500">—</span>}
                     </td>
                     {wholeBank && <td className="whitespace-nowrap px-3 py-3">{a.rm_name ?? '—'}</td>}
                   </tr>

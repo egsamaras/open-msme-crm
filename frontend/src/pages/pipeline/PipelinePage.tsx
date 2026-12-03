@@ -41,7 +41,7 @@ function Board({ deals, onOpen }: { deals: Deal[]; onOpen: (id: string) => void 
             </h2>
             <div className="space-y-2">
               {col.length === 0 ? (
-                <p className="px-1 py-4 text-center text-xs text-slate-400">Empty</p>
+                <p className="px-1 py-4 text-center text-xs text-slate-600">Empty</p>
               ) : (
                 col.map((d) => <DealCard key={d.id} deal={d} onOpen={() => onOpen(d.id)} />)
               )}

@@ -83,6 +83,25 @@ describe('App', () => {
     expect(screen.queryByRole('link', { name: 'Governance' })).not.toBeInTheDocument()
   })
 
+  it('shows the app version and build at the foot of the sidebar', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, { version: '0.1.0', git_sha: 'abcdef012345', environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    expect(await screen.findByText('v0.1.0 · abcdef012345')).toBeInTheDocument()
+  })
+
+  it('shows the version alone when the build is not known', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: RM }),
+      'GET /api/info': () => json(200, { version: '0.1.0', git_sha: null, environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'GET /api/accounts': () => json(200, [ACCOUNT]),
+    })
+    expect(await screen.findByText('v0.1.0')).toBeInTheDocument()
+    expect(screen.queryByText(/·/, { selector: '.font-mono' })).not.toBeInTheDocument()
+  })
+
   it('names the provider and model in the header badge for a real model', async () => {
     renderApp({
       'GET /api/auth/session': () => json(200, { user: RM }),
@@ -213,6 +232,18 @@ describe('App', () => {
     await user.type(await screen.findByLabelText('Password'), 'nope')
     await user.click(screen.getByRole('button', { name: 'Sign in' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong email or password')
+  })
+
+  it('says how long to wait after too many failed sign-ins', async () => {
+    renderApp({
+      'GET /api/auth/session': () => json(200, { user: null }),
+      'GET /api/info': () => json(200, { environment: 'test', llm_provider: 'mock', dev_persona_switch: false, default_currency: 'BHD', agents: RUNNING }),
+      'POST /api/auth/login': () => json(429, { detail: 'Too many failed sign-ins. Try again in 15 minutes.' }),
+    })
+    const user = userEvent.setup()
+    await user.type(await screen.findByLabelText('Password'), 'nope')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many failed sign-ins. Try again in 15 minutes.')
   })
 
   it('signs in with one click as a demo persona, without a password', async () => {

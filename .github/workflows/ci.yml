@@ -1,9 +1,17 @@
+# Every action is pinned to a full commit SHA: the release gate (.github/scripts/ci_passed.py)
+# trusts these jobs' results, so a moved tag must not be able to turn a check into a no-op.
+# Dependabot's github-actions entry keeps the SHAs and their version comments up to date.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  # Weekly, so a new advisory against a locked dependency (security job) or a broken upstream
+  # image shows up on an idle main too; and by hand from the Actions tab.
+  schedule:
+    - cron: "41 4 * * 1" # Mondays 04:41 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -25,17 +33,31 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app
       # docs/AGENT_REGISTER.md is generated from the agent cards; fail if it was not regenerated.
       - run: uv run python -m app.agents.register_doc --check
-      - run: uv run pytest -q --cov=app.services.financial_math --cov-report=term-missing --cov-fail-under=100
+      # One pytest run measures the whole app; the gate below reads only financial_math from it.
+      - name: Tests
+        id: tests
+        run: uv run pytest -q --cov=app --cov-report=
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://crm:crm@localhost:5432/crm_test
+      - name: Coverage gate (financial_math at 100%)
+        run: uv run coverage report --include='app/services/financial_math.py' --show-missing --fail-under=100
+      - name: Whole-app coverage summary (no threshold)
+        # Also when tests or the gate fail, as long as the test step ran.
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        run: |
+          {
+            echo '### Backend coverage (whole app, no threshold)'
+            echo
+            uv run coverage report --format=markdown --skip-empty
+          } >> "$GITHUB_STEP_SUMMARY"
       # Eval harness smoke check: every case runs on the mock provider (no key, no database) and
       # the scorecard validates. Mock results are not evidence of model behaviour.
       - run: uv run python -m app.evals --provider mock --out evals-out
@@ -47,8 +69,8 @@ jobs:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -57,7 +79,46 @@ jobs:
       - run: npm run typecheck
       - run: npm run lint
       - run: npm run test
+      # src/api/schema.d.ts is generated from openapi.json; fail if it was not regenerated.
+      # (openapi.json against the backend code: pytest test_frontend_openapi_json_matches_the_backend.)
+      - run: npm run check:api
       - run: npm run build
+
+  # Known vulnerabilities in the locked dependencies (read-only queries to OSV/PyPI and the npm
+  # registry). Runtime dependencies block the build; dev tools only report.
+  # Exceptions: none. If a fixed version exists, upgrade (an npm `overrides` entry for a transitive
+  # one). If an advisory has no fix yet: pip-audit gets `--ignore-vuln <ID>`, listed here with the
+  # reason and a date to look again; npm gets a line in .github/npm-audit-waivers.txt (GHSA id,
+  # review date, reason), which npm_audit_gate.py reads, since npm audit has no per-advisory ignore.
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Python runtime dependencies (pip-audit)
+        working-directory: backend
+        run: |
+          uv export --frozen --no-dev --format requirements-txt -o "$RUNNER_TEMP/req.txt"
+          uvx --from pip-audit==2.10.1 pip-audit --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/req.txt"
+      - name: Python dev tools (pip-audit, report only)
+        continue-on-error: true
+        working-directory: backend
+        run: |
+          uv export --frozen --all-groups --format requirements-txt -o "$RUNNER_TEMP/req-all.txt"
+          uvx --from pip-audit==2.10.1 pip-audit --strict --disable-pip --require-hashes -r "$RUNNER_TEMP/req-all.txt"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      # npm audit reads package-lock.json only; no install needed. Its exit code is not used: the
+      # gate fails on any high or critical advisory not waived, and if npm wrote no report.
+      - name: npm runtime dependencies (npm audit)
+        run: |
+          (cd frontend && npm audit --omit=dev --audit-level=high --json) > "$RUNNER_TEMP/npm-audit.json" || true
+          python3 .github/scripts/npm_audit_gate.py "$RUNNER_TEMP/npm-audit.json"
+      - name: npm dev tools (npm audit, report only)
+        continue-on-error: true
+        working-directory: frontend
+        run: npm audit --audit-level=high
 
   e2e:
     runs-on: ubuntu-latest
@@ -72,11 +133,11 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U crm" --health-interval 3s --health-timeout 3s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - run: uv sync --locked
         working-directory: backend
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -90,7 +151,7 @@ jobs:
         working-directory: frontend
         env:
           E2E_DATABASE_URL: postgresql+asyncpg://crm:crm@localhost:5432/crm_e2e
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: playwright-report
@@ -104,19 +165,59 @@ jobs:
     env:
       COMPOSE_PROJECT_NAME: msme-demo-ci
       DEMO_PORT: "8080"
+      GIT_SHA: ${{ github.sha }} # a build argument of the api image, shown in /api/info
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: docker compose --profile demo build
       # --wait returns once every service is healthy (web waits on api, api on db).
       - run: docker compose --profile demo up -d --wait --wait-timeout 180
-      - name: Login and list accounts through nginx
+      - name: Readiness, headers, login and accounts through nginx
         run: |
           curl -fsS http://localhost:8080/ | grep -qi '<!doctype html'
-          curl -fsS http://localhost:8080/api/health
+          curl -fsS http://localhost:8080/api/ready
+          curl -fsS -D - -o /dev/null http://localhost:8080/ | grep -qi '^content-security-policy:'
+          curl -fsS -D - -o /dev/null http://localhost:8080/api/info | grep -qi '^content-security-policy:'
+          curl -fsS http://localhost:8080/api/info | grep -q "\"git_sha\":\"${GIT_SHA:0:12}\""
           curl -fsS -c jar.txt -H 'content-type: application/json' \
             -d '{"email":"rm@demo.local","password":"demo1234"}' http://localhost:8080/api/auth/login
           curl -fsS -b jar.txt http://localhost:8080/api/accounts \
             | python3 -c 'import json,sys; n=len(json.load(sys.stdin)); print(n, "accounts"); assert n > 0'
+      - name: nginx logs the request id and never a query string
+        run: |
+          rid=$(curl -fsS -D - -o /dev/null -b jar.txt 'http://localhost:8080/api/accounts?q=QueryMarker7' \
+            | tr -d '\r' | awk 'tolower($1) == "x-request-id:" {print $2}')
+          test -n "$rid"
+          sleep 1
+          docker compose --profile demo logs web > web.log
+          grep -q "rid=$rid" web.log || { echo "::error::nginx did not log request id $rid"; exit 1; }
+          if grep -q QueryMarker7 web.log; then echo "::error::nginx logged a query string"; exit 1; fi
+          docker compose --profile demo logs api | grep -q "$rid" \
+            || { echo "::error::the api did not log nginx's request id $rid"; exit 1; }
+      # nginx's error lines carry the full request line; request errors must not be written.
+      - name: nginx logs no query string when a request fails
+        run: |
+          head -c 26214500 /dev/zero > big.bin # just over client_max_body_size 25m
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'content-type: application/octet-stream' \
+            --data-binary @big.bin 'http://localhost:8080/api/accounts?q=QueryMarker8' || true)
+          test "$code" = 413 || { echo "::error::expected 413 for a body over 25m, got $code"; exit 1; }
+          docker compose --profile demo stop api
+          # 502 when the connect is refused, 504 when it times out (proxy_connect_timeout, 60s).
+          code=$(curl -sS -m 90 -o /dev/null -w '%{http_code}' -b jar.txt 'http://localhost:8080/api/accounts?q=QueryMarker9')
+          case "$code" in 502|504) ;; *) echo "::error::expected 502 or 504 with the api stopped, got $code"; exit 1;; esac
+          sleep 1
+          docker compose --profile demo logs web > web-errors.log
+          grep -qE '"GET /api/accounts HTTP/1.1" 50[24] ' web-errors.log \
+            || { echo "::error::nginx did not log the failed request"; exit 1; }
+          if grep -qE 'QueryMarker[89]' web-errors.log; then
+            echo "::error::nginx logged a query string on a failed request"; grep -E 'QueryMarker[89]' web-errors.log; exit 1
+          fi
+      # Without compose the api image is in production mode: no JWT_SECRET, no start (and no seed).
+      - name: The api image alone refuses to start without JWT_SECRET
+        run: |
+          if docker run --rm msme-demo-ci-api > api-alone.log 2>&1; then
+            echo "::error::the api image started without JWT_SECRET"; exit 1
+          fi
+          grep -q 'Set JWT_SECRET' api-alone.log || { cat api-alone.log; exit 1; }
       - run: docker images --format '{{.Repository}} {{.Size}}' | grep msme-demo-ci
       - if: failure()
         run: docker compose --profile demo logs

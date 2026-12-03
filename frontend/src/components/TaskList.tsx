@@ -22,7 +22,7 @@ export function TaskList({ tasks, showCompany = true }: { tasks: Task[]; showCom
               className="mt-0.5 size-4 accent-brand-600"
             />
             <div className="min-w-0 flex-1">
-              <div className={done ? 'text-slate-400 line-through' : 'font-medium'}>{t.title}</div>
+              <div className={done ? 'text-slate-500 line-through' : 'font-medium'}>{t.title}</div>
               <div className="text-xs text-slate-500">
                 {showCompany && (
                   <>

@@ -1,0 +1,6 @@
+# npm advisories waived in the blocking CI audit (.github/scripts/npm_audit_gate.py). Use this only
+# for a high or critical advisory with no fixed version yet (if one exists, upgrade or add an npm
+# `overrides` entry instead). One line each:
+#   GHSA-xxxx-xxxx-xxxx  YYYY-MM-DD  reason
+# The date is when to look again; past it, CI fails until the line is fixed, renewed or dropped.
+# Waived now: none.

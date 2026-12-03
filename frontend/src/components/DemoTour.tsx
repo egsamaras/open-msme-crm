@@ -190,7 +190,7 @@ export function DemoTour({ user }: { user: User }) {
           <h2 id={headingId} className="flex items-center gap-2 text-sm font-semibold">
             <Compass className="size-4 text-brand-600" aria-hidden /> Demo tour
           </h2>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-600">
             Five minutes, three personas. {done} of {TOUR.length} steps done. Development only.
           </p>
         </div>

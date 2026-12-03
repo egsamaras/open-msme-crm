@@ -58,6 +58,7 @@ async def _start(
     "/api/agents/cam/{deal_id}",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Start a credit memo draft",
 )
 async def start_cam(
     deal_id: uuid.UUID,
@@ -115,6 +116,7 @@ async def start_cam(
     "/api/agents/briefing/{company_id}",
     response_model=AgentRunSummary,
     status_code=status.HTTP_202_ACCEPTED,
+    summary="Start a meeting briefing",
 )
 async def start_briefing(
     company_id: uuid.UUID, background: BackgroundTasks, session: SessionDep, user: CurrentUser

@@ -34,6 +34,15 @@ test('capture README screenshots', async ({ page }) => {
   await page.evaluate(() => window.scrollTo(0, 0))
   await shot(page, 'command-centre')
 
+  // Account 360, Security tab: Falcon Steel's register, coverage and LTV, with its stale valuation.
+  await openAccount(page, 'Falcon Steel')
+  await page.getByRole('tab', { name: 'Security' }).click()
+  await expect(page.getByRole('heading', { level: 2, name: 'Security' })).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Security items' })).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: 'out of date' })).toBeVisible()
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await shot(page, 'account-security')
+
   // Account 360 with the briefing co-pilot open.
   await openAccount(page, 'Dunes Freight')
   await page.getByRole('button', { name: 'Prepare briefing' }).click()
@@ -46,6 +55,10 @@ test('capture README screenshots', async ({ page }) => {
   await goTo(page, 'Pipeline')
   await page.getByText('Gulf Spice', { exact: true }).click()
   const drawer = page.getByRole('dialog', { name: 'Gulf Spice' })
+  // The deal drawer before the memo: stages, the document checklist and owner screening.
+  await expect(drawer.getByRole('heading', { name: 'Document checklist' })).toBeVisible()
+  await expect(drawer.getByRole('region', { name: 'Owner screening' })).toBeVisible()
+  await shot(page, 'pipeline')
   await drawer.getByRole('button', { name: 'Draft credit memo' }).click()
   await expect(drawer).toContainText('Sent for four-eyes review.')
   await page.keyboard.press('Escape')

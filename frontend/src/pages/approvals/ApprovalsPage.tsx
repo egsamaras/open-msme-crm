@@ -11,7 +11,7 @@ import { InspectionDrawer } from '@/components/InspectionDrawer'
 import { PausedNote } from '@/components/PausedNote'
 import { ACTION_LABEL, RUN_TONE, shortHash } from '@/lib/agents'
 import { Tabs } from '@/components/Tabs'
-import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
+import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader, ScrollArea } from '@/components/ui'
 import { covenantText } from '@/lib/covenants'
 import { countOf, formatDate, formatRatio, ROLE_LABEL, titleCase } from '@/lib/format'
 
@@ -290,14 +290,13 @@ function ReviewerChanges({ edits }: { edits: FieldEdit[] }) {
           <li key={e.path} aria-label={`Changed ${e.path}`}>
             <code className="text-xs font-semibold">{e.path}</code>
             <div className="mt-1 grid gap-1 sm:grid-cols-2">
-              <p className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-rose-50 px-2 py-1 text-rose-900">
-                <span className="sr-only">Proposed: </span>
+              {/* Each side scrolls inside a focusable group, so keyboard users can reach a long value; the group's name says which side it is. */}
+              <ScrollArea label="Proposed" className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-rose-50 px-2 py-1 text-rose-900">
                 <del className="no-underline">{shown(e.before)}</del>
-              </p>
-              <p className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-emerald-50 px-2 py-1 text-emerald-900">
-                <span className="sr-only">Approved: </span>
+              </ScrollArea>
+              <ScrollArea label="Approved" className="max-h-32 overflow-auto whitespace-pre-wrap rounded bg-emerald-50 px-2 py-1 text-emerald-900">
                 <ins className="no-underline">{shown(e.after)}</ins>
-              </p>
+              </ScrollArea>
             </div>
           </li>
         ))}
@@ -464,7 +463,9 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
         ) : fields.length > 0 ? (
           <PayloadEditor fields={fields} value={draft} onChange={setDraft} disabled={!editable} />
         ) : (
-          <pre className="overflow-auto rounded-md bg-slate-50 p-2 text-xs">{JSON.stringify(current, null, 2)}</pre>
+          <ScrollArea label="Proposed payload" className="rounded-md bg-slate-50 p-2">
+            <pre className="text-xs">{JSON.stringify(current, null, 2)}</pre>
+          </ScrollArea>
         )}
 
         {!pending && item.edits && item.edits.length > 0 && <ReviewerChanges edits={item.edits} />}

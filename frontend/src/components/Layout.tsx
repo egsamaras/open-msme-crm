@@ -81,6 +81,12 @@ export function Layout({ user }: { user: User }) {
         </nav>
         <div className="mt-auto hidden px-5 py-4 text-xs text-slate-400 md:block">
           Synthetic data only. Not production banking software.
+          {info.data?.version && (
+            <div className="mt-2 font-mono" title="App version and build">
+              v{info.data.version}
+              {info.data.git_sha && ` · ${info.data.git_sha}`}
+            </div>
+          )}
         </div>
       </aside>
 

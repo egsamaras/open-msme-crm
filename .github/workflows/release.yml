@@ -1,0 +1,169 @@
+# Release: runs when the maintainer pushes a version tag (vX.Y.Z) by hand. It checks that the
+# tagged commit is on main and passed every CI job, that the tag matches backend/pyproject.toml,
+# takes the notes from CHANGELOG.md, publishes the api and web images to GHCR, then creates the
+# GitHub release with the OpenAPI document attached.
+# A tag runs this file as it is in the tagged commit. Never tag or run it from an agent.
+#
+# Release checklist (maintainer):
+#   1. Tag a commit on main whose CI is green: git tag vX.Y.Z <sha> && git push origin vX.Y.Z.
+#      If CI was still running, the verify job fails; re-run it once CI is green.
+#   2. First release only: GHCR creates both packages private. Make open-msme-crm-api and
+#      open-msme-crm-web public (package settings, "Change visibility"); GITHUB_TOKEN cannot.
+#      The release job warns while either one is not publicly pullable.
+#
+# Every action is pinned to a full commit SHA (the jobs below hold write tokens); Dependabot's
+# github-actions entry keeps the SHAs and their version comments up to date.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: read # the CI results of the tagged commit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # all of main's history, for the ancestry check
+      - name: The tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; tag a commit on main"
+            exit 1
+          fi
+      - name: Every CI job passed for the tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/scripts/ci_passed.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - name: Tag matches the version in backend/pyproject.toml and frontend/package.json
+        id: version
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("backend/pyproject.toml", "rb"))["project"]["version"])')
+          web=$(python3 -c 'import json; print(json.load(open("frontend/package.json"))["version"])')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match v$version (backend/pyproject.toml)"
+            exit 1
+          fi
+          if [ "$web" != "$version" ]; then
+            echo "::error::frontend/package.json says $web, backend/pyproject.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Release notes from CHANGELOG.md
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          python3 .github/scripts/changelog_section.py "$VERSION" > dist/notes.md
+          test -s dist/notes.md
+      - run: uv sync --locked
+        working-directory: backend
+      - name: The OpenAPI document matches the committed frontend/openapi.json
+        working-directory: backend
+        run: |
+          uv run python -m app.export_openapi ../dist/openapi.json
+          diff -u ../frontend/openapi.json ../dist/openapi.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  images:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - name: api
+            context: backend
+            build-args: GIT_SHA=${{ github.sha }} # shown in /api/info
+          - name: web
+            context: frontend
+            build-args: ""
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Image name (GHCR needs a lower-case owner)
+        id: image
+        env:
+          OWNER: ${{ github.repository_owner }}
+          NAME: ${{ matrix.name }}
+        run: echo "name=ghcr.io/${OWNER,,}/open-msme-crm-${NAME}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ steps.image.outputs.name }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+          # source, version and revision come from metadata-action itself.
+          labels: |
+            org.opencontainers.image.title=open-msme-crm-${{ matrix.name }}
+            org.opencontainers.image.description=Open MSME CRM ${{ matrix.name }} image (demo shape; synthetic data only)
+            org.opencontainers.image.licenses=Apache-2.0
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: ${{ matrix.build-args }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  release:
+    needs: [verify, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-files
+          path: dist
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/openapi.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file dist/notes.md \
+            --verify-tag $prerelease
+      - name: Warn if an image is not publicly pullable (a first release starts private)
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          for name in api web; do
+            repo="${OWNER,,}/open-msme-crm-${name}"
+            # An anonymous pull token is granted only for a public package.
+            if ! curl -fsS -o /dev/null "https://ghcr.io/token?scope=repository:${repo}:pull"; then
+              echo "::warning::ghcr.io/${repo} is not public: make it public in its package settings"
+            fi
+          done

@@ -133,7 +133,7 @@ export function RiskPage() {
                       ) : CAN_UPDATE.has(role) ? (
                         <SignalActions signal={s} role={role} />
                       ) : (
-                        <span className="text-xs text-slate-400">View only</span>
+                        <span className="text-xs text-slate-500">View only</span>
                       )}
                     </td>
                   </tr>

@@ -308,11 +308,13 @@ describe('ApprovalsPage', () => {
     const cards = await screen.findAllByRole('article', { name: 'Send an email (simulated): Falcon Steel' })
     const changes = within(cards[0]!).getByRole('region', { name: 'What the reviewer changed' })
     const subject = within(changes).getByRole('listitem', { name: 'Changed subject' })
-    expect(subject).toHaveTextContent('Proposed: Catch-up?')
-    expect(subject).toHaveTextContent('Approved: Quick catch-up')
+    // Each side is a named, focusable group, so a long value can be scrolled from the keyboard.
+    expect(within(subject).getByRole('group', { name: 'Proposed' })).toHaveTextContent('Catch-up?')
+    expect(within(subject).getByRole('group', { name: 'Approved' })).toHaveTextContent('Quick catch-up')
+    expect(within(subject).getByRole('group', { name: 'Proposed' })).toHaveAttribute('tabindex', '0')
     const added = within(changes).getByRole('listitem', { name: 'Changed owners[2]' })
-    expect(added).toHaveTextContent('Proposed: (empty)')
-    expect(added).toHaveTextContent('Approved: {"full_name":"C","ownership_pct":"10.00"}')
+    expect(within(added).getByRole('group', { name: 'Proposed' })).toHaveTextContent('(empty)')
+    expect(within(added).getByRole('group', { name: 'Approved' })).toHaveTextContent('{"full_name":"C","ownership_pct":"10.00"}')
     expect(within(cards[1]!).queryByRole('region', { name: 'What the reviewer changed' })).not.toBeInTheDocument()
   })
 

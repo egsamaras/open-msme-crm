@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from 'react'
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { useGovernanceMetrics, type GovernanceMetrics } from '@/api/agents'
-import { Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
+import { Card, EmptyState, ErrorState, Loading, PageHeader, ScrollArea } from '@/components/ui'
 import { ACTION_LABEL } from '@/lib/agents'
 import { countOf, formatDuration, titleCase } from '@/lib/format'
 
@@ -119,7 +119,7 @@ function OutcomeChart({ agents }: { agents: AgentStats[] }) {
 
 function AgentTable({ agents, showCost }: { agents: AgentStats[]; showCost: boolean }) {
   return (
-    <div className="overflow-x-auto">
+    <ScrollArea label="Agent table">
       <table className="w-full text-sm">
         <caption className="sr-only">Decisions, runs and model usage per agent</caption>
         <thead className="text-left text-xs text-slate-500">
@@ -170,14 +170,14 @@ function AgentTable({ agents, showCost }: { agents: AgentStats[]; showCost: bool
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollArea>
   )
 }
 
 function ActionTable({ actions }: { actions: GovernanceMetrics['actions'] }) {
   if (actions.length === 0) return <p className="text-sm text-slate-500">No proposals in this period.</p>
   return (
-    <div className="overflow-x-auto">
+    <ScrollArea label="Action type table">
       <table className="w-full text-sm">
         <caption className="sr-only">Decisions per action type</caption>
         <thead className="text-left text-xs text-slate-500">
@@ -214,7 +214,7 @@ function ActionTable({ actions }: { actions: GovernanceMetrics['actions'] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollArea>
   )
 }
 

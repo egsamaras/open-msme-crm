@@ -1,6 +1,7 @@
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -55,6 +56,10 @@ class AgentPauseState(BaseModel):
 
 
 class AppInfo(BaseModel):
+    version: str = Field(description="The app's version, from backend/pyproject.toml")
+    git_sha: str | None = Field(
+        description="The first 12 characters of the commit it was built from, when known (GIT_SHA)"
+    )
     environment: str
     llm_provider: str
     # The configured model's name for a real provider, to signed-in users only, a local path cut
@@ -63,6 +68,23 @@ class AppInfo(BaseModel):
     dev_persona_switch: bool
     default_currency: str
     agents: AgentPauseState
+
+
+class ReadyCheck(BaseModel):
+    ok: bool
+    ms: int = Field(description="How long the check took, in milliseconds")
+    detail: str | None = Field(
+        description="Why it failed, as a fixed phrase (never an error message); null when ok"
+    )
+
+
+class ReadyOut(BaseModel):
+    """Readiness: 200 when every check passed, 503 with the same body when one did not."""
+
+    status: Literal["ready", "not_ready"]
+    checks: dict[str, ReadyCheck] = Field(
+        description="By check name: database, checkpointer and migrations"
+    )
 
 
 class AccountListItem(OrmModel):

@@ -91,9 +91,24 @@ describe('TraceTimeline model calls', () => {
     // The user prompt was capped in the trace: say so, with the full length.
     expect(step).toHaveTextContent('Truncated: showing the first 15 of 9,000 characters.')
 
+    // Each captured text scrolls inside a focusable group named by its visible label, so keyboard
+    // users can reach the hidden part of a long prompt or answer.
+    const userPrompt = within(step).getByRole('group', { name: 'User prompt' })
+    expect(userPrompt).toHaveAttribute('tabindex', '0')
+    expect(userPrompt).toHaveClass('max-h-64', 'overflow-auto')
+
     await user.click(within(step).getByRole('button', { name: 'Raw response' }))
-    expect(step).toHaveTextContent('Answer (stop reason: end_turn)')
-    expect(step).toHaveTextContent('{"subject":"Catch-up"}')
+    const answer = within(step).getByRole('group', { name: 'Answer (stop reason: end_turn)' })
+    expect(answer).toHaveTextContent('{"subject":"Catch-up"}')
+    expect(answer).toHaveAttribute('tabindex', '0')
+  })
+
+  it('shows the input and output of a tool step in a focusable, named scroll group', async () => {
+    render(<TraceTimeline trace={[{ type: 'tool', at: AT, name: 'load_financials', input: { company_id: 'c1' }, output: { months: 12 } }]} />)
+    await userEvent.setup().click(screen.getByText('Input and output'))
+    const json = screen.getByRole('group', { name: 'Input and output of load_financials' })
+    expect(json).toHaveAttribute('tabindex', '0')
+    expect(json).toHaveTextContent('"months": 12')
   })
 
   it('says when a task was not pseudonymised, and shows provider defaults for mock', async () => {

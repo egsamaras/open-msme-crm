@@ -124,7 +124,10 @@ async def update_signal(
 
 
 @router.post(
-    "/api/agents/ews-scan", response_model=AgentRunSummary, status_code=status.HTTP_202_ACCEPTED
+    "/api/agents/ews-scan",
+    response_model=AgentRunSummary,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Start an early-warning portfolio scan",
 )
 async def start_ews_scan(
     background: BackgroundTasks,
