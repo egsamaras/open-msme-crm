@@ -47,7 +47,8 @@ async def test_the_api_docs_live_under_api_with_a_csp_that_lets_them_load(
         directives = dict(
             (d.split()[0], d.split()[1:]) for d in r.headers["content-security-policy"].split("; ")
         )
-        assert "https://cdn.jsdelivr.net" in directives["script-src"]  # Swagger UI's bundle
+        # Swagger UI loads its bundle from jsDelivr; nothing else may run scripts.
+        assert directives["script-src"] == ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net"]
         assert directives["frame-ancestors"] == ["'none'"]
     r = await client.get("/api/openapi.json")
     assert r.status_code == 200 and r.json()["info"]["title"] == "Open MSME CRM"
