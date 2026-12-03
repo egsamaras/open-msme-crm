@@ -14,7 +14,8 @@ test('capture README screenshots', async ({ page }) => {
   // Risk radar after a scan.
   await goTo(page, 'Risk radar')
   await page.getByRole('button', { name: 'Run portfolio scan' }).click()
-  await expect(page.getByRole('listitem').filter({ hasText: 'Waiting for approval' })).toHaveCount(4)
+  // Four reviews and Pearl Bay's watchlist proposal.
+  await expect(page.getByRole('listitem').filter({ hasText: 'Waiting for approval' })).toHaveCount(5)
   await page.reload()
   await expect(page.getByRole('row').filter({ hasText: 'Dunes Freight' })).toBeVisible()
   await page.getByRole('row').filter({ hasText: 'Dunes Freight' }).getByText("Agent's root-cause analysis").click()
@@ -91,9 +92,6 @@ test('capture README screenshots', async ({ page }) => {
   await expect(memoCard).toHaveCount(0)
   await viewAs(page, 'rm')
   await goTo(page, 'Approvals')
-  const pearl = approvalCard(page, 'Send an email (simulated)', 'Pearl Bay Foods')
-  await pearl.getByRole('button', { name: 'Approve', exact: true }).click()
-  await expect(pearl).toHaveCount(0)
   const falcon = approvalCard(page, 'Send an email (simulated)', 'Falcon Steel')
   await falcon.getByLabel('Note (optional)').fill('I spoke to them yesterday; no email needed.')
   await falcon.getByRole('button', { name: 'Reject' }).click()

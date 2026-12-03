@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
@@ -106,6 +106,16 @@ class ApprovalOut(BaseModel):
         description="What the reviewer changed (proposed vs edited payload, locked fields "
         "excluded); empty unless edited_payload is set",
     )
+    origin: Literal["PERSON", "SYSTEM", "AGENT"] = Field(
+        default="AGENT",
+        description="PERSON: a person asked for it (the proposal graph drafted it); SYSTEM: a "
+        "scheduled check asked through the proposal graph; AGENT: an agent proposed it",
+    )
+    approve_blocker: str | None = Field(
+        default=None,
+        description="Why this pending item can't be approved now (it went stale); rejecting "
+        "still works",
+    )
 
 
 class ApprovalCount(BaseModel):
@@ -123,6 +133,64 @@ class ResolveIn(BaseModel):
         default=False,
         description="Required to approve (or edit and approve) an item with guard_warnings",
     )
+
+
+class ClearKybFlagIn(BaseModel):
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why the flag can be cleared, in your words; the reviewer reads it")
+
+
+class ResolveScreeningHitIn(BaseModel):
+    decision: Literal["TRUE_MATCH", "FALSE_POSITIVE"] = Field(
+        description="TRUE_MATCH confirms the hit (the account is flagged); FALSE_POSITIVE clears it"
+    )
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why, in your words; the reviewer reads it")
+
+
+class CovenantWaiverIn(BaseModel):
+    valid_until: date = Field(
+        description="Last day the waiver covers; after today and at most COVENANT_WAIVER_MAX_DAYS "
+        "ahead. It covers this test and later breached tests of the covenant up to this day."
+    )
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why the covenant should be waived, in your words; the reviewer reads it")
+
+
+class WatchlistIn(BaseModel):
+    level: Literal["WATCH", "REMEDIAL"] = Field(
+        description="WATCH for close monitoring; REMEDIAL when the account needs a recovery plan"
+    )
+    action_plan: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=3, max_length=2000)
+    ] = Field(description="What will be done while the account is on the list")
+    review_date: date = Field(
+        description="Next review of the entry; after today and at most a year ahead"
+    )
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why, in your words; the reviewer reads it")
+
+
+class WatchlistExitIn(BaseModel):
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why the account can come off the watchlist, in your words")
+
+
+class PrepTaskIn(BaseModel):
+    note: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=2000)
+    ] = Field(description="Why the task is needed now, in your words; the reviewer reads it")
+
+
+class PrepTaskRequest(PrepTaskIn):
+    """What the proposal graph gets for a renewal or annual-review task: the route sets `kind`."""
+
+    kind: Literal["MATURITY", "ANNUAL_REVIEW"]
 
 
 class AuditEventOut(BaseModel):
@@ -183,6 +251,11 @@ class ProposedActionOut(BaseModel):
     action: ActionType
     approval_roles: list[Role] = Field(description="Roles that may approve it (admin always may)")
     four_eyes: bool = Field(description="The approver must not be the person who started the run")
+    proposer_roles: list[Role] = Field(
+        default_factory=list,
+        description="Roles that may ask for it themselves (an RM only on their own accounts); "
+        "empty if only an agent proposes it",
+    )
 
 
 class AgentCardOut(BaseModel):

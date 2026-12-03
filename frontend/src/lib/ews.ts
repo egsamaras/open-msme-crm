@@ -1,4 +1,5 @@
 import type { Signal } from '@/api/risk'
+import { COLLATERAL_LABEL } from '@/lib/collateral'
 import { DOC_LABEL, PRODUCT_LABEL, countOf, dayCount, formatDate, formatMoney } from '@/lib/format'
 
 export const TRIGGER_LABEL: Record<string, string> = {
@@ -7,6 +8,7 @@ export const TRIGGER_LABEL: Record<string, string> = {
   BOUNCED_CHEQUES: 'Bounced cheques',
   DOC_EXPIRY: 'Document expiring',
   COVENANT_BREACH: 'Covenant breach',
+  VALUATION_STALE: 'Valuation out of date',
 }
 
 export const SEVERITY_TONE = { CRITICAL: 'bad', HIGH: 'bad', MEDIUM: 'warn', LOW: 'neutral' } as const
@@ -46,8 +48,16 @@ export function describeSignal(trigger: Signal['trigger'], m: Metrics): string {
       const days = Number(m.days_left)
       return `${doc} ${days < 0 ? 'expired' : 'expires'} ${expiry} (${expiryWhen(days)})`
     }
-    case 'COVENANT_BREACH':
-      return `${s(m, 'metric')} ${s(m, 'actual')} vs covenant ${s(m, 'operator')} ${s(m, 'threshold')} on ${PRODUCT_LABEL[s(m, 'facility_product')] ?? s(m, 'facility_product')}`
+    case 'COVENANT_BREACH': {
+      const line = `${s(m, 'metric')} ${s(m, 'actual')} vs covenant ${s(m, 'operator')} ${s(m, 'threshold')} on ${PRODUCT_LABEL[s(m, 'facility_product')] ?? s(m, 'facility_product')}`
+      // Tested per period since banking depth step E; older alerts have no period.
+      return m.period ? `${line}, test of ${formatDate(s(m, 'period'))}` : line
+    }
+    case 'VALUATION_STALE': {
+      const kind = COLLATERAL_LABEL[s(m, 'collateral_type') as keyof typeof COLLATERAL_LABEL] ?? s(m, 'collateral_type')
+      if (m.valuation_date === null || m.valuation_date === undefined) return `${kind} has no valuation date; rule needs one within ${s(m, 'max_months')} months`
+      return `${kind} last valued ${formatDate(s(m, 'valuation_date'))} (${dayCount(Number(s(m, 'age_days')))} ago); rule needs one within ${s(m, 'max_months')} months`
+    }
     default:
       return JSON.stringify(m)
   }

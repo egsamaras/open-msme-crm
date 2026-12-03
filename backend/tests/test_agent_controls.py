@@ -3,6 +3,7 @@
 rejecting stays allowed, and /api/info reporting the state (SPEC 4.1, rule 12)."""
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from decimal import Decimal
 from typing import Any
@@ -384,8 +385,10 @@ async def test_a_pause_landing_after_the_scans_check_lets_it_start_every_review(
         children = list(
             await session.scalars(select(AgentRun).where(AgentRun.parent_run_id == run_id))
         )
-        assert {c.company_id for c in children} == {sig.company_id for sig in new_signals}
-        assert {c.agent_name for c in children} == {"ews_review"}
+        reviews = [c for c in children if c.agent_name == "ews_review"]
+        assert {c.company_id for c in reviews} == {sig.company_id for sig in new_signals}
+        # Any watchlist proposal starts too (the check covered `proposal` as well).
+        assert {c.agent_name for c in children} - {"proposal"} == {"ews_review"}
         # Still paused for everything new: neither the scan nor a review can start.
         with pytest.raises(AgentPaused):
             await real_check(session, "ews_scan")
@@ -473,11 +476,12 @@ async def test_the_cron_scan_exits_1_when_a_pause_fails_it_mid_scan(
     assert latest is not None and latest.status == AgentRunStatus.FAILED
 
 
-async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A child review that fails is not counted as waiting: it is listed on stderr with its error,
-    and the job exits 1 so the scheduler shows a flagged company without a review."""
+@contextlib.asynccontextmanager
+async def _cron_scan(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, failing_task: str
+) -> AsyncIterator[tuple[AgentRun, list[AgentRun]]]:
+    """Run the cron scan from no open signals with the first mock call of `failing_task` raising;
+    yields the scan and its child runs, then cleans up."""
 
     async def nothing(*_: Any) -> None:
         return None
@@ -498,17 +502,16 @@ async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
             .values(status=EwsStatus.RESOLVED)
         )
     await session.commit()
-    task = f"{ews.REVIEW}.root_cause"
-    real_root_cause = llm._MOCK_HANDLERS[task]
-    calls: list[str] = []
+    real = llm._MOCK_HANDLERS[failing_task]
+    calls: list[int] = []
 
     def first_one_fails(facts: dict[str, Any]) -> Any:
-        calls.append(facts["company"]["name"])
+        calls.append(1)
         if len(calls) == 1:
             raise RuntimeError("Provider unavailable")
-        return real_root_cause(facts)
+        return real(facts)
 
-    monkeypatch.setitem(llm._MOCK_HANDLERS, task, first_one_fails)
+    monkeypatch.setitem(llm._MOCK_HANDLERS, failing_task, first_one_fails)
     scan_id = None
     try:
         with pytest.raises(SystemExit) as exit_:
@@ -525,15 +528,7 @@ async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
         children = list(
             await session.scalars(select(AgentRun).where(AgentRun.parent_run_id == scan.id))
         )
-        failed = [c for c in children if c.status == AgentRunStatus.FAILED]
-        waiting = [c for c in children if c.status == AgentRunStatus.AWAITING_APPROVAL]
-        assert len(failed) == 1 and len(waiting) == len(children) - 1
-        out = capsys.readouterr()
-        assert f"{count(len(waiting), 'review')} waiting for approval, 1 failed." in out.out
-        assert out.err == (
-            f"Review {failed[0].id} (company {failed[0].company_id}) FAILED. "
-            "Provider unavailable.\n"
-        )
+        yield scan, children
     finally:
         session.expire_all()
         if scan_id is not None:
@@ -548,6 +543,56 @@ async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
                 .values(status=status)
             )
         await session.commit()
+
+
+def _summary(scan: AgentRun, watch: str, reviews: int, failed: int) -> str:
+    """The cron summary line exactly, from the scan's own counts."""
+    r = scan.result or {}
+    return (
+        f"Scan COMPLETED: {count(r.get('signals_found', 0), 'signal')} found, "
+        f"{r.get('new_signals', 0)} new, {r.get('raised_to_high', 0)} raised to high, "
+        f"{watch}{count(reviews, 'review')} waiting for approval, {failed} failed."
+    )
+
+
+async def test_the_cron_scan_reports_failed_reviews_and_exits_1(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A child review that fails is not counted as waiting: it is listed on stderr with its error,
+    and the job exits 1 so the scheduler shows a flagged company without a review. The watchlist
+    proposal the seed's breach brings (Pearl Bay) is counted apart."""
+    async with _cron_scan(session, monkeypatch, f"{ews.REVIEW}.root_cause") as (scan, children):
+        reviews = [c for c in children if c.agent_name == ews.REVIEW]
+        watch = [c for c in children if c.agent_name == ews.WATCH_AGENT]
+        failed = [c for c in reviews if c.status == AgentRunStatus.FAILED]
+        waiting = [c for c in reviews if c.status == AgentRunStatus.AWAITING_APPROVAL]
+        assert len(failed) == 1 and len(waiting) == len(reviews) - 1
+        assert [c.status for c in watch] == [AgentRunStatus.AWAITING_APPROVAL]
+        out = capsys.readouterr()
+        assert _summary(scan, "1 watchlist proposal and ", len(waiting), 1) in out.out.splitlines()
+        assert out.err == (
+            f"Review {failed[0].id} (company {failed[0].company_id}) FAILED. "
+            "Provider unavailable.\n"
+        )
+
+
+async def test_the_cron_scan_reports_a_failed_watchlist_proposal_and_exits_1(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from app.agents.graphs import proposal
+
+    async with _cron_scan(session, monkeypatch, proposal.TASK) as (scan, children):
+        reviews = [c for c in children if c.agent_name == ews.REVIEW]
+        watch = [c for c in children if c.agent_name == ews.WATCH_AGENT]
+        assert [c.status for c in watch] == [AgentRunStatus.FAILED]
+        waiting = [c for c in reviews if c.status == AgentRunStatus.AWAITING_APPROVAL]
+        assert reviews and len(waiting) == len(reviews)
+        out = capsys.readouterr()
+        assert _summary(scan, "0 watchlist proposals and ", len(waiting), 1) in out.out.splitlines()
+        assert out.err == (
+            f"Watchlist proposal {watch[0].id} (company {watch[0].company_id}) FAILED. "
+            "Provider unavailable.\n"
+        )
 
 
 # ---------- approvals of a paused agent ----------
@@ -608,4 +653,4 @@ async def test_a_pause_after_another_resume_still_holds(
 
 def test_pause_scopes_name_the_global_switch_first() -> None:
     assert runtime.pause_scopes("briefing") == ("*", "briefing")
-    assert runtime.pause_scopes("ews_scan") == ("*", "ews_scan", "ews_review")
+    assert runtime.pause_scopes("ews_scan") == ("*", "ews_scan", "ews_review", "proposal")

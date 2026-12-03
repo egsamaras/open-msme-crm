@@ -2,11 +2,12 @@ import uuid
 from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import case, func, or_, select
 
+from app.agents.actions import clear_target
 from app.api.deps import CurrentUser, SessionDep
 from app.core.config import get_settings
 from app.models import (
@@ -29,6 +30,7 @@ from app.models.enums import (
     Role,
     TaskStatus,
     VerificationStatus,
+    WatchStatus,
 )
 from app.schemas.common import AccountListItem
 from app.schemas.crm import (
@@ -45,10 +47,10 @@ from app.schemas.crm import (
     TaskOut,
     UtilizationPoint,
 )
-from app.services import audit
+from app.services import audit, proposals, renewals, watchlist
 from app.services import financial_math as fm
-from app.services.access import account_or_404, visible_accounts
-from app.services.ews_rules import EXPIRING_DOCS
+from app.services.access import account_or_404, visible_accounts, visible_runs
+from app.services.ews_rules import EXPIRING_DOCS, limit_history, limit_on
 from app.services.tasks import query_tasks
 
 router = APIRouter(prefix="/api/accounts", tags=["accounts"])
@@ -59,6 +61,9 @@ async def list_accounts(
     session: SessionDep,
     user: CurrentUser,
     q: str | None = Query(default=None, max_length=100),
+    watch: Literal["LISTED", "WATCH", "REMEDIAL"] | None = Query(
+        default=None, description="LISTED: on the watchlist at any level; or one level"
+    ),
 ) -> list[AccountListItem]:
     """Accounts the user may see, in the order most useful to their role."""
     limits = (
@@ -118,6 +123,10 @@ async def list_accounts(
         .where(visible_accounts(user))
         .order_by(*order)
     )
+    if watch == "LISTED":
+        stmt = stmt.where(Company.watch_status != WatchStatus.STANDARD)
+    elif watch is not None:
+        stmt = stmt.where(Company.watch_status == WatchStatus(watch))
     if q:
         like = f"%{q}%"
         stmt = stmt.where(
@@ -164,9 +173,19 @@ async def get_account(
         .where(Contact.company_id == company_id)
         .order_by(Contact.is_primary.desc(), Contact.full_name)
     )
+    flagged = company.kyb_status == KybStatus.FLAGGED
+    listed = company.watch_status != WatchStatus.STANDARD
     return AccountDetail.model_validate(
         {
             **{c: getattr(company, c) for c in AccountDetail.model_fields if hasattr(company, c)},
+            "kyb_clear_target": await clear_target(session, company.id) if flagged else None,
+            "open_proposals": await proposals.open_proposals(
+                session, visible_runs(user), company.id
+            ),
+            "watch_exit_blockers": (
+                await watchlist.exit_blockers(session, company) if listed else []
+            ),
+            "reviews_due": await renewals.due_out(session, user, [company], renewals.today_utc()),
             "rm_name": rm.full_name if rm else None,
             "ubo_threshold_pct": threshold,
             "owners": [
@@ -241,6 +260,7 @@ async def get_facilities(
         .order_by(FacilityUtilization.as_of)
     ):
         history[point.facility_id].append(point)
+    limit_changes = await limit_history(session, [f.id for f in facilities])
 
     snapshots = await _monthly_snapshots(session, company_id)
     latest = snapshots[-1] if snapshots else None
@@ -252,7 +272,11 @@ async def get_facilities(
             UtilizationPoint(
                 as_of=p.as_of,
                 utilized_amount=p.utilized_amount,
-                utilization_pct=fm.utilization_pct(p.utilized_amount, f.sanctioned_limit),
+                # Against the limit in force when the point was recorded (a renewal changes it).
+                utilization_pct=fm.utilization_pct(
+                    p.utilized_amount,
+                    limit_on(f.sanctioned_limit, limit_changes.get(f.id, []), p.as_of),
+                ),
             )
             for p in history[f.id]
         ]

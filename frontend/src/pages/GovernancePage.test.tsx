@@ -10,12 +10,12 @@ function json(status: number, body: unknown) {
 }
 
 const DECISIONS = {
-  proposed: 5, approved: 1, edited: 3, rejected: 1, pending: 0, decided: 5,
+  proposed: 5, approved: 1, edited: 3, rejected: 1, pending: 0, decided: 5, closed_without_decision: 0, approved_not_applied: 0,
   approval_rate_pct: '20.0', edit_rate_pct: '60.0', rejection_rate_pct: '20.0', override_rate_pct: '80.0',
   median_decision_seconds: 1200, p90_decision_seconds: 3600,
 }
 const NO_DECISIONS = {
-  proposed: 0, approved: 0, edited: 0, rejected: 0, pending: 0, decided: 0,
+  proposed: 0, approved: 0, edited: 0, rejected: 0, pending: 0, decided: 0, closed_without_decision: 0, approved_not_applied: 0,
   approval_rate_pct: null, edit_rate_pct: null, rejection_rate_pct: null, override_rate_pct: null,
   median_decision_seconds: null, p90_decision_seconds: null,
 }
@@ -41,7 +41,7 @@ const METRICS: GovernanceMetrics = {
   agents: [
     { agent_name: 'ews_review', title: 'Early-warning review', decisions: DECISIONS, runs: RUNS },
   ],
-  actions: [{ action_type: 'SEND_EMAIL', ...DECISIONS }],
+  actions: [{ action_type: 'SEND_EMAIL', human_initiated: false, ...DECISIONS }],
   most_edited_fields: [
     { action_type: 'SEND_EMAIL', path: 'subject', count: 2 },
     { action_type: 'SUBMIT_CAM', path: 'sections[risks].body', count: 1 },
@@ -91,6 +91,44 @@ describe('GovernancePage', () => {
 
     const failures = screen.getByRole('list', { name: 'Failure kinds' })
     expect(within(failures).getByText('Cited a record it was not given').parentElement).toHaveTextContent('1')
+  })
+
+  it('shows proposals approved but not applied, and closed without a decision, so every count adds up', async () => {
+    // 10 proposed = 7 decided + 1 waiting + 1 approved but not applied + 1 closed without a decision.
+    const split = {
+      ...DECISIONS, proposed: 10, approved: 3, edited: 3, rejected: 1, pending: 1, decided: 7,
+      approved_not_applied: 1, closed_without_decision: 1,
+    }
+    renderPage(() => json(200, {
+      ...METRICS, decisions: split,
+      agents: [{ ...METRICS.agents[0]!, decisions: split }],
+      actions: [{ action_type: 'SEND_EMAIL', human_initiated: false, ...split }],
+    }))
+    const kpis = await screen.findByRole('list', { name: 'Key figures' })
+    expect(kpis).toHaveTextContent('7 decided, 1 waiting, 1 approved but not applied, 1 closed without a decision')
+
+    expect(screen.getByRole('img', { name: /1 waiting, 1 approved but not applied, 1 closed without a decision/ })).toBeInTheDocument()
+
+    const sumOfOutcomes = (table: HTMLElement, headers: string[]) => {
+      const all = within(table).getAllByRole('columnheader').map((h) => h.textContent)
+      const cells = within(within(table).getAllByRole('row')[1]!).getAllByRole('cell')
+      // Column 0 is the row header (a th), so cell i sits under header i + 1.
+      const at = (name: string) => Number(cells[all.indexOf(name) - 1]!.textContent)
+      return { proposed: at('Proposed'), sum: headers.reduce((n, h) => n + at(h), 0) }
+    }
+    const outcomes = ['Approved', 'Edited', 'Rejected', 'Waiting', 'Approved, not applied', 'Closed without a decision']
+    const agentTable = screen.getByRole('table', { name: 'Decisions, runs and model usage per agent' })
+    expect(sumOfOutcomes(agentTable, outcomes)).toEqual({ proposed: 10, sum: 10 })
+    const actionTable = screen.getByRole('table', { name: 'Decisions per action type' })
+    expect(sumOfOutcomes(actionTable, outcomes)).toEqual({ proposed: 10, sum: 10 })
+  })
+
+  it('leaves the extra counts out of the proposals line when there are none', async () => {
+    renderPage(() => json(200, METRICS))
+    const kpis = await screen.findByRole('list', { name: 'Key figures' })
+    expect(kpis).toHaveTextContent('5 decided, 0 waiting')
+    expect(kpis).not.toHaveTextContent('not applied')
+    expect(kpis).not.toHaveTextContent('closed without')
   })
 
   it('labels an illustrative cost as not a real price', async () => {

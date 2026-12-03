@@ -7,6 +7,7 @@ than inventing a value, and callers must show that as "not available".
 Ratios are rounded to 4 decimal places, percentages to 2, half-up.
 """
 
+import calendar
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -20,6 +21,7 @@ HUNDRED = Decimal(100)
 
 Operator = Literal[">=", ">", "<=", "<"]
 Metric = Literal["DSCR", "DEBT_TO_EQUITY", "DEBT_TO_EBITDA", "CURRENT_RATIO"]
+Frequency = Literal["QUARTERLY", "ANNUAL"]
 
 
 def _ratio(numerator: Decimal, denominator: Decimal) -> Decimal | None:
@@ -99,6 +101,124 @@ def days_continuously_above(points: Sequence[tuple[date, Decimal]], threshold: D
             break
         start = as_of
     return (ordered[-1][0] - start).days
+
+
+def add_months(d: date, months: int) -> date:
+    """`d` moved by whole calendar months, kept inside the target month: 31 January plus one month
+    is 28 (or 29) February. Negative `months` go back."""
+    index = d.year * 12 + d.month - 1 + months
+    year, month = divmod(index, 12)
+    month += 1
+    return date(year, month, min(d.day, calendar.monthrange(year, month)[1]))
+
+
+def month_end(year: int, month: int) -> date:
+    return date(year, month, calendar.monthrange(year, month)[1])
+
+
+def period_months(frequency: Frequency) -> int:
+    """Months in one covenant test period: 3 for QUARTERLY, 12 for ANNUAL."""
+    return 3 if frequency == "QUARTERLY" else 12
+
+
+def _test_months(frequency: Frequency) -> tuple[int, ...]:
+    return (3, 6, 9, 12) if frequency == "QUARTERLY" else (12,)
+
+
+def covenant_test_dates(start: date, frequency: Frequency, until: date) -> list[date]:
+    """Covenant test dates: calendar quarter-ends (QUARTERLY) or 31 December (ANNUAL) strictly
+    after `start`, up to and including `until`, oldest first."""
+    out: list[date] = []
+    for year in range(start.year, until.year + 1):
+        for month in _test_months(frequency):
+            d = month_end(year, month)
+            if start < d <= until:
+                out.append(d)
+    return out
+
+
+def next_test_date(start: date, frequency: Frequency, today: date) -> date:
+    """The first covenant test date after both `start` and `today`."""
+    after = max(start, today)
+    year = after.year
+    while True:
+        for month in _test_months(frequency):
+            d = month_end(year, month)
+            if d > after:
+                return d
+        year += 1
+
+
+@dataclass(frozen=True)
+class PeriodInputs:
+    """Several monthly snapshots as one period: flows summed, balances at the period end."""
+
+    ebitda: Decimal
+    interest_expense: Decimal
+    principal_repayment: Decimal
+    total_debt: Decimal
+    total_equity: Decimal
+    current_assets: Decimal
+    current_liabilities: Decimal
+
+
+def aggregate_period(snapshots: Sequence["SnapshotInputs"]) -> PeriodInputs:
+    """One period from monthly snapshots, oldest first: EBITDA, interest and principal are
+    summed; debt, equity and current assets and liabilities are taken at the last month. Test it
+    with `snapshot_ratios(..., months_in_period=len(snapshots))`."""
+    if not snapshots:
+        raise ValueError("a period needs at least one snapshot")
+    last = snapshots[-1]
+    return PeriodInputs(
+        ebitda=sum((s.ebitda for s in snapshots), ZERO),
+        interest_expense=sum((s.interest_expense for s in snapshots), ZERO),
+        principal_repayment=sum((s.principal_repayment for s in snapshots), ZERO),
+        total_debt=last.total_debt,
+        total_equity=last.total_equity,
+        current_assets=last.current_assets,
+        current_liabilities=last.current_liabilities,
+    )
+
+
+def lendable_value(value: Decimal, haircut_pct: Decimal) -> Decimal:
+    """What security is worth to the bank after a haircut: `value * (100 - haircut) / 100`,
+    2 decimal places. A 100% haircut (a personal guarantee) leaves nothing."""
+    if value < ZERO:
+        raise ValueError("value must not be negative")
+    if not ZERO <= haircut_pct <= HUNDRED:
+        raise ValueError("haircut_pct must be between 0 and 100")
+    return (value * (HUNDRED - haircut_pct) / HUNDRED).quantize(PCT_Q, rounding=ROUND_HALF_UP)
+
+
+def security_coverage_pct(lendable_values: Sequence[Decimal], exposure: Decimal) -> Decimal | None:
+    """Security coverage: the sum of lendable values as a percentage of the exposure. None when
+    there is no exposure to cover."""
+    if exposure <= ZERO:
+        return None
+    return _pct(sum(lendable_values, ZERO), exposure)
+
+
+def ltv_pct(exposure: Decimal, market_value: Decimal) -> Decimal | None:
+    """Loan to value: exposure as a percentage of the security's market value. None when there
+    is no value to lend against."""
+    if market_value <= ZERO:
+        return None
+    return _pct(exposure, market_value)
+
+
+def convert(amount: Decimal, from_per_usd: Decimal, to_per_usd: Decimal) -> Decimal:
+    """Convert an amount between currencies through USD: `amount / from_per_usd * to_per_usd`,
+    2 decimal places, half-up. Rates are units of each currency per 1 USD."""
+    if from_per_usd <= ZERO or to_per_usd <= ZERO:
+        raise ValueError("rates must be positive")
+    return (amount / from_per_usd * to_per_usd).quantize(PCT_Q, rounding=ROUND_HALF_UP)
+
+
+def share_pct(part: Decimal, whole: Decimal) -> Decimal | None:
+    """`part` as a percentage of `whole`. None when there is no whole to share."""
+    if whole <= ZERO:
+        return None
+    return _pct(part, whole)
 
 
 def covenant_passes(value: Decimal | None, operator: Operator, threshold: Decimal) -> bool | None:

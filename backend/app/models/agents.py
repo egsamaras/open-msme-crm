@@ -1,15 +1,41 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Identity, String, Text, func
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Identity,
+    Index,
+    String,
+    Text,
+    func,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, IdMixin, Json, TimestampMixin, str_enum, utcnow
 from app.models.enums import ActionType, AgentRunStatus, ApprovalStatus, OutboxStatus
 
+# One live run per (agent, subject): a second proposal for the same thing while one is running or
+# waiting for approval is refused (`runtime.ProposalInFlight`).
+INFLIGHT_INDEX = "uq_agent_runs_inflight_subject"
+
 
 class AgentRun(IdMixin, TimestampMixin, Base):
     __tablename__ = "agent_runs"
+    __table_args__ = (
+        Index(
+            INFLIGHT_INDEX,
+            "agent_name",
+            "subject_key",
+            unique=True,
+            postgresql_where=text(
+                "subject_key IS NOT NULL AND status IN ('RUNNING', 'AWAITING_APPROVAL')"
+            ),
+        ),
+    )
 
     thread_id: Mapped[str] = mapped_column(String(100), unique=True)
     parent_run_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -25,6 +51,9 @@ class AgentRun(IdMixin, TimestampMixin, Base):
     trace: Mapped[Json] = mapped_column(default=list)
     result: Mapped[Json | None]
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # What a proposal run is about, e.g. `kyb_flag:<company id>` (`services.proposals`); null
+    # for every other run.
+    subject_key: Mapped[str | None] = mapped_column(String(255))
 
 
 class ApprovalItem(IdMixin, TimestampMixin, Base):

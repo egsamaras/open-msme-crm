@@ -69,11 +69,15 @@ export function useResolveApproval(id: string, onResolved?: (item: Approval) => 
   })
 }
 
-export function useAgentRun(id: string | null) {
+/** How often a run that is still going is re-read when the caller asks to poll it. */
+export const RUN_POLL_MS = 1500
+
+export function useAgentRun(id: string | null, opts: { pollWhileRunning?: boolean } = {}) {
   return useQuery({
     queryKey: ['agent-runs', id],
     queryFn: async () => unwrap(await api.GET('/api/agent-runs/{run_id}', { params: { path: { run_id: id! } } })),
     enabled: id !== null,
+    refetchInterval: opts.pollWhileRunning ? (q) => (q.state.data?.status === 'RUNNING' ? RUN_POLL_MS : false) : false,
   })
 }
 

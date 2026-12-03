@@ -2,11 +2,11 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import aliased
 from sse_starlette.sse import EventSourceResponse
 
@@ -51,6 +51,8 @@ from app.services.approvals import (
     reviewer_role,
     suggest_reviewer,
 )
+from app.services.preconditions import approve_blocker, approve_blockers
+from app.services.proposals import AGENT as PROPOSAL_AGENT
 from app.services.records import describe_records
 from app.services.wording import count
 
@@ -136,6 +138,7 @@ async def _approvals_out(session: SessionDep, rows: list[Any], user: User) -> li
         session, {t for result in results.values() for t in outcomes.task_ids(result)}
     )
     blockers = {r[0].id: review_blocker(r[0], user) for r in rows}
+    stale = await approve_blockers(session, [r[0] for r in rows])
     # The hand-off hint feeds the persona switch, so it exists only in development.
     hint = any(r[0].status == ApprovalStatus.PENDING and blockers[r[0].id] for r in rows)
     staff = list(await session.scalars(select(User))) if hint and get_settings().is_dev else []
@@ -186,9 +189,21 @@ async def _approvals_out(session: SessionDep, rows: list[Any], user: User) -> li
                 edits=governance.payload_edits(
                     item.action_type, item.proposed_payload, item.edited_payload
                 ),
+                origin=origin(run),
+                approve_blocker=stale.get(item.id),
             )
         )
     return out
+
+
+def origin(run: AgentRun) -> Literal["PERSON", "SYSTEM", "AGENT"]:
+    """Who asked for a proposal: a person (they started the proposal graph themselves), a
+    scheduled check (through the proposal graph), or an agent of its own accord."""
+    if run.agent_name != PROPOSAL_AGENT:
+        return "AGENT"
+    if run.parent_run_id is None and run.triggered_by_id is not None:
+        return "PERSON"
+    return "SYSTEM"
 
 
 async def _load_approval(session: SessionDep, approval_id: uuid.UUID, user: User) -> ApprovalOut:
@@ -279,6 +294,12 @@ async def resolve_approval(
                 "approve it once the agent is resumed.",
             )
 
+    if body.decision == "APPROVE":
+        # A check on an editable field (a watchlist entry's review date) judges the edit.
+        stale = await approve_blocker(session, item, edited=body.payload)
+        if stale:
+            raise HTTPException(status.HTTP_409_CONFLICT, stale)
+
     warnings = guard_warnings(trace)
     if body.decision == "APPROVE" and warnings and not body.acknowledge_warnings:
         raise HTTPException(
@@ -332,6 +353,16 @@ async def resolve_approval(
         actor_user_id=user.id,
     )
     run_id = item.agent_run_id
+    # The run leaves AWAITING_APPROVAL in the same transaction as the decision. If the resume
+    # below never starts (a failed write, a stopped process), the run is a RUNNING orphan that
+    # `runtime.fail_stale_runs` ends once it is `STALE_RUN_AFTER` old (the app's periodic sweep,
+    # a cron job's, or the next start for its subject or deal), freeing its subject; left
+    # AWAITING_APPROVAL with no PENDING item, nothing would ever free it (`INFLIGHT_INDEX`).
+    await session.execute(
+        update(AgentRun)
+        .where(AgentRun.id == run_id, AgentRun.status == AgentRunStatus.AWAITING_APPROVAL)
+        .values(status=AgentRunStatus.RUNNING, updated_at=utcnow())
+    )
     await session.commit()
 
     await runtime.resume(run_id, decision=new_status.value, payload=final, reviewer_id=user.id)

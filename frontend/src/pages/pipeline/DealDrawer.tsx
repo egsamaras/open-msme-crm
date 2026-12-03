@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { useDeal, useUpdateDeal, type DealDetail, type DealStage } from '@/api/queries'
 import { CamPanel } from '@/components/CamPanel'
+import { CreditDecisionPanel } from '@/components/CreditDecisionPanel'
 import { Badge, ErrorState, Loading } from '@/components/ui'
 import { DOC_LABEL, formatDate, formatMoney, PRODUCT_LABEL, STAGE_LABEL } from '@/lib/format'
 
@@ -48,6 +49,40 @@ function StageMover({ deal }: { deal: DealDetail }) {
   )
 }
 
+/**
+ * The owner screening gate: while an owner at or above the UBO threshold is pending or a hit, a
+ * credit memo can't be approved; once the deal is in Approval (memo approved), it blocks booking.
+ */
+function ScreeningGate({ blockers, stage }: { blockers: string[]; stage: DealStage }) {
+  if (stage === 'DISBURSED' || stage === 'LOST') return null
+  const booking = stage === 'APPROVAL'
+  return (
+    <section aria-label="Owner screening">
+      <div className="mb-2 flex items-center justify-between">
+        <h3 className="font-semibold">Owner screening</h3>
+        {blockers.length ? <Badge tone="bad">{booking ? 'Blocks booking' : 'Blocks approval'}</Badge> : <Badge tone="good">Clear</Badge>}
+      </div>
+      {blockers.length > 0 ? (
+        <ul className="space-y-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-rose-900">
+          {blockers.map((b) => (
+            <li key={b} className="flex items-start gap-2">
+              <CircleAlert className="mt-0.5 size-4 shrink-0 text-rose-600" aria-hidden />
+              {b}
+            </li>
+          ))}
+          <li className="pl-6 text-xs">
+            {booking
+              ? "The facility can't be booked until compliance resolves it."
+              : 'A credit memo can be drafted, but not approved, until compliance resolves it.'}
+          </li>
+        </ul>
+      ) : (
+        <p className="text-slate-600">No owner at or above the UBO threshold is pending or a hit on sanctions or PEP screening.</p>
+      )}
+    </section>
+  )
+}
+
 export function DealDrawer({ dealId, onClose }: { dealId: string; onClose: () => void }) {
   const deal = useDeal(dealId)
   const titleId = useId()
@@ -67,7 +102,12 @@ export function DealDrawer({ dealId, onClose }: { dealId: string; onClose: () =>
         <div className="flex items-start justify-between gap-3 border-b border-slate-200 p-5">
           <div>
             <h2 id={titleId} className="text-lg font-semibold">{deal.data?.company_name ?? 'Deal'}</h2>
-            {deal.data && <p className="text-sm text-slate-500">{PRODUCT_LABEL[deal.data.product]}</p>}
+            {deal.data && (
+              <p className="text-sm text-slate-500">
+                {PRODUCT_LABEL[deal.data.product]}
+                {deal.data.renews_facility_id && ' · renewal of an existing facility'}
+              </p>
+            )}
           </div>
           <button ref={closeRef} type="button" onClick={onClose} aria-label="Close" className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100">
             <X className="size-5" aria-hidden />
@@ -108,6 +148,9 @@ export function DealDrawer({ dealId, onClose }: { dealId: string; onClose: () =>
               {deal.data.stage === 'CREDIT_UNDERWRITING' && (
                 <p className="mt-2 text-xs text-slate-500">Approval is reached by submitting a credit memo for four-eyes review, not by hand.</p>
               )}
+              {deal.data.stage === 'APPROVAL' && (
+                <p className="mt-2 text-xs text-slate-500">A credit officer records the decision below. Disbursed is reached only by booking the facility.</p>
+              )}
             </section>
 
             <section>
@@ -136,6 +179,10 @@ export function DealDrawer({ dealId, onClose }: { dealId: string; onClose: () =>
                 ))}
               </ul>
             </section>
+
+            <ScreeningGate blockers={deal.data.blockers ?? []} stage={deal.data.stage} />
+
+            <CreditDecisionPanel deal={deal.data} />
 
             <CamPanel deal={deal.data} />
 

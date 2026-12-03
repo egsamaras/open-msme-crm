@@ -41,6 +41,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/accounts/{company_id}/collateral": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Collateral
+         * @description The account's security, its coverage of the sanctioned limits and stale valuations.
+         */
+        get: operations["get_collateral"];
+        put?: never;
+        /**
+         * Add Collateral
+         * @description Add an item of security (audited).
+         */
+        post: operations["add_collateral"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/credit-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Credit Review
+         * @description Record the annual credit review done (a credit officer or admin). The next review moves to
+         *     today plus CREDIT_REVIEW_INTERVAL_MONTHS. Audited as `company.credit_review`.
+         */
+        post: operations["record_credit_review"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts/{company_id}/documents": {
         parameters: {
             query?: never;
@@ -127,6 +172,120 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/accounts/{company_id}/proposals/clear-kyb-flag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Clear Kyb Flag
+         * @description Ask for a flagged account's KYB flag to be cleared. The account's RM, compliance or an
+         *     admin may ask; a compliance officer or admin other than the requester approves. The status
+         *     it goes to (Verified, or Pending renewal if a key document is close to expiry) is worked out
+         *     from the documents in force, not chosen.
+         */
+        post: operations["propose_clear_kyb_flag"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/proposals/review-task": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Review Task
+         * @description Ask for a task to prepare the annual credit review falling within
+         *     CREDIT_REVIEW_WINDOW_DAYS. Once per account and review date. Who asks and approves as for the
+         *     renewal task.
+         */
+        post: operations["propose_review_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/proposals/watchlist": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Watchlist
+         * @description Ask for the account to go on the watchlist (WATCH or REMEDIAL) with an action plan and a
+         *     next review date. The account's RM, a credit officer or an admin may ask; a credit officer or
+         *     admin other than the requester approves, and may change the level, plan and date.
+         */
+        post: operations["propose_watchlist"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/proposals/watchlist-exit": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Watchlist Exit
+         * @description Ask for the account to come off the watchlist. Refused while a high or critical alert is
+         *     open or a covenant's latest test is breached and not waived. The account's RM, a credit
+         *     officer or an admin may ask; a credit officer or admin other than the requester approves.
+         */
+        post: operations["propose_watchlist_exit"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/screening": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Screening
+         * @description Owners' screening statuses and every match against the fictional test list.
+         */
+        get: operations["get_screening"];
+        put?: never;
+        /**
+         * Run Screening
+         * @description Screen every owner of the account again (deterministic, audited). New possible matches
+         *     wait for a compliance decision; matches already resolved stay as they are.
+         */
+        post: operations["run_screening"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts/{company_id}/tasks": {
         parameters: {
             query?: never;
@@ -138,6 +297,29 @@ export interface paths {
         get: operations["get_account_tasks"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{company_id}/watchlist-review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Watchlist Review
+         * @description Record a watchlist review held (a credit officer or admin): the next review moves to the
+         *     date given, at most a year ahead, and the plan may be reworded. The level stays (changing it
+         *     goes through an approval). 409 when the account is not on the watchlist. Audited as
+         *     `company.watch_review`.
+         */
+        post: operations["record_watchlist_review"];
         delete?: never;
         options?: never;
         head?: never;
@@ -571,6 +753,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/collateral/{collateral_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Collateral
+         * @description Revalue an item, record its charge or release it (audited).
+         */
+        patch: operations["update_collateral"];
+        trace?: never;
+    };
+    "/api/covenant-tests/{test_id}/waiver-proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Covenant Waiver
+         * @description Ask for a breached covenant test to be waived until a date (after today, at most
+         *     COVENANT_WAIVER_MAX_DAYS ahead). The waiver covers this test and the covenant's later breached
+         *     tests up to that day. The account's RM, a credit officer or an admin may ask; a credit officer
+         *     or admin other than the requester approves, and may only shorten it.
+         */
+        post: operations["propose_covenant_waiver"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/deals": {
         parameters: {
             query?: never;
@@ -605,6 +830,71 @@ export interface paths {
         head?: never;
         /** Update Deal */
         patch: operations["update_deal"];
+        trace?: never;
+    };
+    "/api/deals/{deal_id}/book": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Book Facility
+         * @description Book the approved facility once every condition is met (409 lists what blocks it). Creates
+         *     the facility with the decided limit, rate, tenor and covenants, or for a renewal deal updates
+         *     the facility it renews in place, and moves the deal to DISBURSED. Inside this database
+         *     only.
+         */
+        post: operations["book_facility"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/deals/{deal_id}/conditions/{condition_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Mark Condition Met
+         * @description Mark a condition precedent met, with a note. The account's RM, a credit officer or admin.
+         */
+        patch: operations["mark_condition_met"];
+        trace?: never;
+    };
+    "/api/deals/{deal_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Decision
+         * @description A credit officer's decision on a deal in Approval (a person's decision, SPEC 9; audited,
+         *     not an approval item). DECLINED moves the deal to LOST. On a renewal deal, an approved amount
+         *     below the renewed facility's drawn amount is refused (409): it could never be booked.
+         */
+        post: operations["record_decision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/dev/agents/demo-followup/{company_id}": {
@@ -741,8 +1031,77 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        /** Update Signal */
+        /**
+         * Update Signal
+         * @description Mark a signal Investigating or resolve it with a note. Only a credit officer or an admin
+         *     resolves a HIGH or CRITICAL one (403 for an RM): open serious alerts gate the watchlist.
+         */
         patch: operations["update_signal"];
+        trace?: never;
+    };
+    "/api/facilities/{facility_id}/covenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Covenant Schedule
+         * @description The facility's covenant schedule. A facility on a hidden account answers 404.
+         */
+        get: operations["covenant_schedule"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/facilities/{facility_id}/proposals/renewal-task": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Renewal Task
+         * @description Ask for a task to prepare the renewal pack of a facility maturing within
+         *     RENEWAL_WINDOW_DAYS. The title, due date (14 days before maturity) and assignee (the account's
+         *     RM) are fixed. Once per facility and maturity date. The account's RM, a credit officer or an
+         *     admin may ask; the account's RM or an admin approves, as for other tasks.
+         */
+        post: operations["propose_renewal_task"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/facilities/{facility_id}/renewal-deal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Renewal Deal
+         * @description Open a renewal deal in Qualification for the facility: same product, the current limit as
+         *     the requested amount. The account's RM or an admin. 409 while one is open. Booking it later
+         *     updates the facility in place.
+         */
+        post: operations["start_renewal_deal"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/governance/metrics": {
@@ -826,6 +1185,90 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/portfolio": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Portfolio
+         * @description Sanctioned limits, drawn amounts and headroom on the accounts you can see, by industry,
+         *     country, product, Islamic or conventional, risk rating band, RM (not for RMs) and credit watch;
+         *     the ten largest accounts; and shares above PORTFOLIO_SEGMENT_LIMIT_PCT (industry, country,
+         *     product) or PORTFOLIO_OBLIGOR_LIMIT_PCT (one account). Converted to DEFAULT_CURRENCY with an
+         *     illustrative static FX table. Descriptive only.
+         */
+        get: operations["get_portfolio"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/renewals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Reviews Due
+         * @description Facilities maturing within RENEWAL_WINDOW_DAYS and annual credit reviews within
+         *     CREDIT_REVIEW_WINDOW_DAYS, overdue included, on the accounts you can see. Soonest first.
+         */
+        get: operations["list_reviews_due"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/screening-results/{result_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Screening Result */
+        get: operations["get_screening_result"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/screening-results/{result_id}/proposal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Propose Screening Decision
+         * @description Ask for a possible screening match to be recorded as a true match or a false positive.
+         *     A compliance officer or admin asks; another compliance officer or admin approves. Hidden
+         *     from RMs, like every screening detail.
+         */
+        post: operations["propose_screening_decision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -893,13 +1336,27 @@ export interface components {
             id: string;
             /** Industry */
             industry: string;
+            /** @description Where clearing the KYB flag would take the account now; null unless FLAGGED */
+            kyb_clear_target?: components["schemas"]["KybStatus"] | null;
             /** Kyb Next Review */
             kyb_next_review: string | null;
             kyb_status: components["schemas"]["KybStatus"];
             /** Legal Name */
             legal_name: string;
+            /** Next Credit Review */
+            next_credit_review?: string | null;
+            /**
+             * Open Proposals
+             * @description Changes people asked for on this account that are still being drafted or waiting for approval
+             */
+            open_proposals?: components["schemas"]["OpenProposalOut"][];
             /** Owners */
             owners: components["schemas"]["OwnerOut"][];
+            /**
+             * Reviews Due
+             * @description Facility renewals and the annual review due soon
+             */
+            reviews_due?: components["schemas"]["ReviewDueOut"][];
             /** Risk Rating */
             risk_rating: number;
             /** Rm Id */
@@ -911,6 +1368,19 @@ export interface components {
             trading_name: string | null;
             /** Ubo Threshold Pct */
             ubo_threshold_pct: string;
+            /**
+             * Watch Exit Blockers
+             * @description Why the account can't come off the watchlist now; empty when it can or when it is not on the list
+             */
+            watch_exit_blockers?: string[];
+            /** Watch Plan */
+            watch_plan?: string | null;
+            /** Watch Review Date */
+            watch_review_date?: string | null;
+            /** Watch Since */
+            watch_since?: string | null;
+            /** @default STANDARD */
+            watch_status: components["schemas"]["WatchStatus"];
         };
         /** AccountListItem */
         AccountListItem: {
@@ -949,6 +1419,10 @@ export interface components {
             total_utilized: string;
             /** Trading Name */
             trading_name: string | null;
+            /** Watch Review Date */
+            watch_review_date?: string | null;
+            /** @default STANDARD */
+            watch_status: components["schemas"]["WatchStatus"];
         };
         /** ActionStats */
         ActionStats: {
@@ -964,6 +1438,18 @@ export interface components {
              */
             approved: number;
             /**
+             * Approved Not Applied
+             * @description Approved by a reviewer, but the run failed before the change was made, so nothing was applied (the card says to ask again). Counted apart: they stay out of approved, edited, decided, the rates and the decision times
+             * @default 0
+             */
+            approved_not_applied: number;
+            /**
+             * Closed Without Decision
+             * @description Closed by the system because the run that proposed them stopped before it could wait for a decision (a crash or restart). No person decided them, so they are not rejections: they stay out of decided, the rates and the decision times
+             * @default 0
+             */
+            closed_without_decision: number;
+            /**
              * Decided
              * @description approved + edited + rejected
              */
@@ -978,6 +1464,12 @@ export interface components {
              * @description Edited, then approved
              */
             edited: number;
+            /**
+             * Human Initiated
+             * @description A person asks for this action and an agent only drafts the rationale, so its approved-as-drafted rate says nothing about an agent's judgement
+             * @default false
+             */
+            human_initiated: boolean;
             /**
              * Median Decision Seconds
              * @description Proposal to decision, median
@@ -1000,7 +1492,10 @@ export interface components {
              * @description Approval items created
              */
             proposed: number;
-            /** Rejected */
+            /**
+             * Rejected
+             * @description Rejected by a reviewer
+             */
             rejected: number;
             /**
              * Rejection Rate Pct
@@ -1012,7 +1507,7 @@ export interface components {
          * ActionType
          * @enum {string}
          */
-        ActionType: "SEND_EMAIL" | "CREATE_TASK" | "ESCALATE_EWS" | "SUBMIT_CAM" | "FLAG_KYB" | "UPDATE_KYB_RECORD";
+        ActionType: "SEND_EMAIL" | "CREATE_TASK" | "ESCALATE_EWS" | "SUBMIT_CAM" | "FLAG_KYB" | "UPDATE_KYB_RECORD" | "CLEAR_KYB_FLAG" | "RESOLVE_SCREENING_HIT" | "REQUEST_COVENANT_WAIVER" | "PLACE_ON_WATCHLIST" | "REMOVE_FROM_WATCHLIST";
         /** AgentCardOut */
         AgentCardOut: {
             /**
@@ -1248,6 +1743,11 @@ export interface components {
         /** ApprovalOut */
         ApprovalOut: {
             action_type: components["schemas"]["ActionType"];
+            /**
+             * Approve Blocker
+             * @description Why this pending item can't be approved now (it went stale); rejecting still works
+             */
+            approve_blocker?: string | null;
             /** Can Review */
             can_review: boolean;
             /** Company Id */
@@ -1286,6 +1786,13 @@ export interface components {
             initiator_name: string | null;
             /** @description The model and prompt behind the run's latest LLM call; null if it made none */
             model_fingerprint?: components["schemas"]["ModelFingerprint"] | null;
+            /**
+             * Origin
+             * @description PERSON: a person asked for it (the proposal graph drafted it); SYSTEM: a scheduled check asked through the proposal graph; AGENT: an agent proposed it
+             * @default AGENT
+             * @enum {string}
+             */
+            origin: "PERSON" | "SYSTEM" | "AGENT";
             /**
              * Outbox Message Id
              * @description The simulated email an approved SEND_EMAIL saved
@@ -1374,6 +1881,20 @@ export interface components {
              */
             file: string;
         };
+        /** BookIn */
+        BookIn: {
+            /**
+             * Drop Covenants
+             * @description Renewal deals only: the keys (`DSCR>=1.25`) of the covenants the renewed facility carries now that the decision leaves out or keeps on another test frequency (re-booked from today, so earlier tests, an open breach included, stop counting), confirming it. A renewal that would remove or re-term a covenant not listed here is refused (409)
+             */
+            drop_covenants?: string[];
+            /**
+             * Initial Drawdown
+             * @description First utilisation on the new facility; at most the approved amount. Must be 0 for a renewal deal, which keeps the facility's drawn amount
+             * @default 0
+             */
+            initial_drawdown: number | string;
+        };
         /** CamSectionOut */
         CamSectionOut: {
             /** Body */
@@ -1412,6 +1933,178 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** ClearKybFlagIn */
+        ClearKybFlagIn: {
+            /**
+             * Note
+             * @description Why the flag can be cleared, in your words; the reviewer reads it
+             */
+            note: string;
+        };
+        /**
+         * CollateralIn
+         * @description A new item of security. Its currency is the company's (no FX); a guarantee names its
+         *     guarantor.
+         */
+        CollateralIn: {
+            /**
+             * Charge Registered
+             * @default false
+             */
+            charge_registered: boolean;
+            collateral_type: components["schemas"]["CollateralType"];
+            /**
+             * Currency
+             * @description Must be the company's currency; left out, it is taken as that
+             */
+            currency?: string | null;
+            /** Description */
+            description: string;
+            /**
+             * Facility Id
+             * @description The facility it secures; none for the whole account
+             */
+            facility_id?: string | null;
+            /** Guarantor Name */
+            guarantor_name?: string | null;
+            /** Market Value */
+            market_value: number | string;
+            /** Valuation Date */
+            valuation_date?: string | null;
+            /** Valuer */
+            valuer?: string | null;
+        };
+        /** CollateralOut */
+        CollateralOut: {
+            /** Charge Registered */
+            charge_registered: boolean;
+            collateral_type: components["schemas"]["CollateralType"];
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Currency */
+            currency: string;
+            /** Description */
+            description: string;
+            /** Facility Id */
+            facility_id: string | null;
+            facility_product: components["schemas"]["Product"] | null;
+            /** Guarantor Name */
+            guarantor_name: string | null;
+            /**
+             * Haircut Pct
+             * @description Illustrative haircut for the type
+             */
+            haircut_pct: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Lendable Value
+             * @description After the haircut; none once released
+             */
+            lendable_value: string | null;
+            /** Market Value */
+            market_value: string;
+            /** @description VALUATION_STALE level: MEDIUM past the limit or undated, HIGH past twice it */
+            stale: components["schemas"]["Severity"] | null;
+            status: components["schemas"]["CollateralStatus"];
+            /** Valuation Date */
+            valuation_date: string | null;
+            /** Valuer */
+            valuer: string | null;
+        };
+        /**
+         * CollateralOverview
+         * @description The account's security and the figures `services/collateral.py` computes from it.
+         */
+        CollateralOverview: {
+            /** Can Edit */
+            can_edit: boolean;
+            /** Coverage Pct */
+            coverage_pct: string | null;
+            /** Currency */
+            currency: string;
+            /**
+             * Exposure
+             * @description Sum of the account's sanctioned limits
+             */
+            exposure: string;
+            /** Haircut Source */
+            haircut_source: string;
+            /** Items */
+            items: components["schemas"]["CollateralOut"][];
+            /** Ltv Pct */
+            ltv_pct: string | null;
+            /** Stale Ids */
+            stale_ids: string[];
+            /** Tangible Coverage Pct */
+            tangible_coverage_pct: string | null;
+            /** Valuation Max Months */
+            valuation_max_months: number;
+        };
+        /**
+         * CollateralPatch
+         * @description Revalue an item, record its charge, or release it. A new market value for real estate or
+         *     receivables comes with its valuation date. A released item can't be changed.
+         */
+        CollateralPatch: {
+            /** Charge Registered */
+            charge_registered?: boolean | null;
+            /** Description */
+            description?: string | null;
+            /** Market Value */
+            market_value?: number | string | null;
+            status?: components["schemas"]["CollateralStatus"] | null;
+            /** Valuation Date */
+            valuation_date?: string | null;
+            /** Valuer */
+            valuer?: string | null;
+        };
+        /**
+         * CollateralStatus
+         * @enum {string}
+         */
+        CollateralStatus: "ACTIVE" | "RELEASED";
+        /**
+         * CollateralType
+         * @enum {string}
+         */
+        CollateralType: "REAL_ESTATE" | "CASH_MARGIN" | "ASSIGNMENT_OF_RECEIVABLES" | "PERSONAL_GUARANTEE" | "CORPORATE_GUARANTEE" | "POST_DATED_CHEQUES";
+        /** ConditionMetIn */
+        ConditionMetIn: {
+            /**
+             * Note
+             * @description How the condition was met
+             */
+            note: string;
+        };
+        /** ConditionOut */
+        ConditionOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Met At */
+            met_at: string | null;
+            /** Met By Name */
+            met_by_name: string | null;
+            /** Met Note */
+            met_note: string | null;
+            status: components["schemas"]["ConditionStatus"];
+            /** Text */
+            text: string;
+        };
+        /**
+         * ConditionStatus
+         * @enum {string}
+         */
+        ConditionStatus: "OPEN" | "MET";
         /** ContactOut */
         ContactOut: {
             /** Email */
@@ -1430,6 +2123,11 @@ export interface components {
             /** Title */
             title: string | null;
         };
+        /**
+         * CovenantFrequency
+         * @enum {string}
+         */
+        CovenantFrequency: "QUARTERLY" | "ANNUAL";
         /** CovenantResult */
         CovenantResult: {
             /** Actual */
@@ -1444,6 +2142,228 @@ export interface components {
             tested_on: string | null;
             /** Threshold */
             threshold: string;
+        };
+        /** CovenantScheduleItem */
+        CovenantScheduleItem: {
+            /** @description The waiver in force today (its window has not ended) */
+            active_waiver: components["schemas"]["CovenantWaiverOut"] | null;
+            /**
+             * Covenant Key
+             * @description e.g. DSCR>=1.25
+             */
+            covenant_key: string;
+            frequency: components["schemas"]["CovenantFrequency"];
+            /** Metric */
+            metric: string;
+            /**
+             * Next Test Date
+             * Format: date
+             */
+            next_test_date: string;
+            /** @description A waiver request waiting for approval, if any */
+            open_proposal: components["schemas"]["OpenProposalOut"] | null;
+            /** Operator */
+            operator: string;
+            /**
+             * Tests
+             * @description Recorded tests, newest first
+             */
+            tests: components["schemas"]["CovenantTestOut"][];
+            /** Threshold */
+            threshold: string;
+        };
+        /** CovenantScheduleOut */
+        CovenantScheduleOut: {
+            /**
+             * Can Request Waiver
+             * @description Whether the viewer may ask for a waiver
+             */
+            can_request_waiver: boolean;
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Covenants */
+            covenants: components["schemas"]["CovenantScheduleItem"][];
+            /**
+             * Facility Id
+             * Format: uuid
+             */
+            facility_id: string;
+            product: components["schemas"]["Product"];
+            /**
+             * Waiver Max Until
+             * Format: date
+             * @description The latest end date a waiver may have today
+             */
+            waiver_max_until: string;
+        };
+        /**
+         * CovenantTerm
+         * @description A covenant as decided and booked: the metric and operator are the ones financial_math
+         *     tests, so a booked facility flows into the early-warning covenant rule.
+         */
+        "CovenantTerm-Input": {
+            /** @default QUARTERLY */
+            frequency: components["schemas"]["CovenantFrequency"];
+            /**
+             * Metric
+             * @enum {string}
+             */
+            metric: "DSCR" | "DEBT_TO_EQUITY" | "DEBT_TO_EBITDA" | "CURRENT_RATIO";
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: ">=" | ">" | "<=" | "<";
+            /** Threshold */
+            threshold: number | string;
+        };
+        /**
+         * CovenantTerm
+         * @description A covenant as decided and booked: the metric and operator are the ones financial_math
+         *     tests, so a booked facility flows into the early-warning covenant rule.
+         */
+        "CovenantTerm-Output": {
+            /** @default QUARTERLY */
+            frequency: components["schemas"]["CovenantFrequency"];
+            /**
+             * Metric
+             * @enum {string}
+             */
+            metric: "DSCR" | "DEBT_TO_EQUITY" | "DEBT_TO_EBITDA" | "CURRENT_RATIO";
+            /**
+             * Operator
+             * @enum {string}
+             */
+            operator: ">=" | ">" | "<=" | "<";
+            /** Threshold */
+            threshold: string;
+        };
+        /** CovenantTestOut */
+        CovenantTestOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * In Force
+             * @description False for a test from terms the facility no longer carries (renewed since): history only, no waiver can be asked for it
+             * @default true
+             */
+            in_force: boolean;
+            /**
+             * Latest
+             * @description The covenant's latest testable test (not NOT_TESTABLE). A waiver can be asked only for this one: it runs from the test's date, so one on an older breach would also waive the later ones
+             * @default false
+             */
+            latest: boolean;
+            status: components["schemas"]["CovenantTestStatus"];
+            /**
+             * Test Date
+             * Format: date
+             */
+            test_date: string;
+            /**
+             * Value
+             * @description The ratio over the period; null if not testable
+             */
+            value: string | null;
+            /** Waiver Id */
+            waiver_id: string | null;
+        };
+        /**
+         * CovenantTestStatus
+         * @description One covenant tested for one period (`app/services/covenants.py`).
+         * @enum {string}
+         */
+        CovenantTestStatus: "PASSED" | "BREACHED" | "WAIVED" | "NOT_TESTABLE";
+        /** CovenantWaiverIn */
+        CovenantWaiverIn: {
+            /**
+             * Note
+             * @description Why the covenant should be waived, in your words; the reviewer reads it
+             */
+            note: string;
+            /**
+             * Valid Until
+             * Format: date
+             * @description Last day the waiver covers; after today and at most COVENANT_WAIVER_MAX_DAYS ahead. It covers this test and later breached tests of the covenant up to this day.
+             */
+            valid_until: string;
+        };
+        /** CovenantWaiverOut */
+        CovenantWaiverOut: {
+            /** Approval Item Id */
+            approval_item_id: string | null;
+            /** Approved By Name */
+            approved_by_name: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Note */
+            note: string;
+            /**
+             * Valid From
+             * Format: date
+             */
+            valid_from: string;
+            /**
+             * Valid Until
+             * Format: date
+             */
+            valid_until: string;
+        };
+        /** CreditDecisionOut */
+        CreditDecisionOut: {
+            /** Approved Amount */
+            approved_amount: string | null;
+            /** Conditions */
+            conditions: components["schemas"]["ConditionOut"][];
+            /** Covenants */
+            covenants: components["schemas"]["CovenantTerm-Output"][];
+            /**
+             * Decided At
+             * Format: date-time
+             */
+            decided_at: string;
+            /** Decided By Name */
+            decided_by_name: string | null;
+            /**
+             * Facility Id
+             * @description The facility booked from it; null until booked
+             */
+            facility_id: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Note */
+            note: string;
+            outcome: components["schemas"]["CreditOutcome"];
+            /** Rate Pct */
+            rate_pct: string | null;
+            /** Tenor Months */
+            tenor_months: number | null;
+        };
+        /**
+         * CreditOutcome
+         * @description What the credit officer decided on a deal in APPROVAL (a person's decision, SPEC 9).
+         * @enum {string}
+         */
+        CreditOutcome: "APPROVED" | "APPROVED_WITH_CONDITIONS" | "DECLINED";
+        /** CreditReviewIn */
+        CreditReviewIn: {
+            /**
+             * Note
+             * @description What the review covered, in your words
+             */
+            note: string;
         };
         /** DataCategoryOut */
         DataCategoryOut: {
@@ -1463,6 +2383,16 @@ export interface components {
             /** Allowed Stages */
             allowed_stages: components["schemas"]["DealStage"][];
             /**
+             * Blockers
+             * @description Why credit can't go forward (the owner screening gate): a credit memo is not approved while an owner at or above the UBO threshold is pending or a hit; owner names only for compliance, credit and admin
+             */
+            blockers?: string[];
+            /**
+             * Booking Blockers
+             * @description Why the approved facility can't be booked yet; empty when it can, or when there is nothing to book
+             */
+            booking_blockers?: string[];
+            /**
              * Cam Run Id
              * @description Latest credit memo run
              */
@@ -1479,10 +2409,22 @@ export interface components {
             company_id: string;
             /** Company Name */
             company_name: string;
+            /**
+             * Covenants Dropped On Booking
+             * @description Renewal deals only, once approved and not booked: the keys of the facility's covenants the decision leaves out, or keeps on another test frequency. Booking removes them (or re-books them from today, leaving earlier tests and any open breach out of force), so it must list them under `drop_covenants`
+             */
+            covenants_dropped_on_booking?: string[];
             /** Credit Officer Name */
             credit_officer_name?: string | null;
             /** Currency */
             currency: string;
+            /** @description The credit officer's decision, once recorded */
+            decision?: components["schemas"]["CreditDecisionOut"] | null;
+            /**
+             * Decision Blockers
+             * @description Why you can't record the credit decision now; empty when you can
+             */
+            decision_blockers?: string[];
             draft_cam?: components["schemas"]["DraftCamOut"] | null;
             /** Expected Close */
             expected_close: string | null;
@@ -1498,6 +2440,21 @@ export interface components {
             /** Probability Pct */
             probability_pct: number;
             product: components["schemas"]["Product"];
+            /**
+             * Renewed Covenants
+             * @description Renewal deals only: the covenants the facility being renewed carries now, to start the decision's covenants from
+             */
+            renewed_covenants?: components["schemas"]["CovenantTerm-Output"][];
+            /**
+             * Renewed Utilized Amount
+             * @description Renewal deals only: the drawn amount of the facility being renewed. A renewal keeps it, so an approved amount below it is refused (409)
+             */
+            renewed_utilized_amount?: string | null;
+            /**
+             * Renews Facility Id
+             * @description A renewal deal: booking it updates this facility in place
+             */
+            renews_facility_id?: string | null;
             /** Requested Amount */
             requested_amount: string;
             stage: components["schemas"]["DealStage"];
@@ -1544,6 +2501,11 @@ export interface components {
             /** Probability Pct */
             probability_pct: number;
             product: components["schemas"]["Product"];
+            /**
+             * Renews Facility Id
+             * @description A renewal deal: booking it updates this facility in place
+             */
+            renews_facility_id?: string | null;
             /** Requested Amount */
             requested_amount: string;
             stage: components["schemas"]["DealStage"];
@@ -1566,6 +2528,26 @@ export interface components {
          */
         DealStage: "LEAD" | "QUALIFICATION" | "DOC_COLLECTION" | "CREDIT_UNDERWRITING" | "APPROVAL" | "DISBURSED" | "LOST";
         /**
+         * DecisionIn
+         * @description A credit officer's decision on a deal in APPROVAL. Amount, tenor and rate are required
+         *     unless DECLINED; APPROVED_WITH_CONDITIONS needs at least one condition precedent.
+         */
+        DecisionIn: {
+            /** Approved Amount */
+            approved_amount?: number | string | null;
+            /** Conditions */
+            conditions?: string[];
+            /** Covenants */
+            covenants?: components["schemas"]["CovenantTerm-Input"][];
+            /** Note */
+            note: string;
+            outcome: components["schemas"]["CreditOutcome"];
+            /** Rate Pct */
+            rate_pct?: number | string | null;
+            /** Tenor Months */
+            tenor_months?: number | null;
+        };
+        /**
          * DecisionStats
          * @description What people did with the agents' proposals. Rates are percentages of decided items.
          */
@@ -1580,6 +2562,18 @@ export interface components {
              * @description Approved as proposed
              */
             approved: number;
+            /**
+             * Approved Not Applied
+             * @description Approved by a reviewer, but the run failed before the change was made, so nothing was applied (the card says to ask again). Counted apart: they stay out of approved, edited, decided, the rates and the decision times
+             * @default 0
+             */
+            approved_not_applied: number;
+            /**
+             * Closed Without Decision
+             * @description Closed by the system because the run that proposed them stopped before it could wait for a decision (a crash or restart). No person decided them, so they are not rejections: they stay out of decided, the rates and the decision times
+             * @default 0
+             */
+            closed_without_decision: number;
             /**
              * Decided
              * @description approved + edited + rejected
@@ -1617,7 +2611,10 @@ export interface components {
              * @description Approval items created
              */
             proposed: number;
-            /** Rejected */
+            /**
+             * Rejected
+             * @description Rejected by a reviewer
+             */
             rejected: number;
             /**
              * Rejection Rate Pct
@@ -1704,6 +2701,8 @@ export interface components {
             company_id: string;
             /** Company Name */
             company_name: string;
+            /** @default STANDARD */
+            company_watch_status: components["schemas"]["WatchStatus"];
             /**
              * Detected At
              * Format: date-time
@@ -1765,7 +2764,7 @@ export interface components {
          * EwsTrigger
          * @enum {string}
          */
-        EwsTrigger: "CASHFLOW_DROP" | "UTILIZATION_SPIKE" | "DOC_EXPIRY" | "BOUNCED_CHEQUES" | "COVENANT_BREACH";
+        EwsTrigger: "CASHFLOW_DROP" | "UTILIZATION_SPIKE" | "DOC_EXPIRY" | "BOUNCED_CHEQUES" | "COVENANT_BREACH" | "VALUATION_STALE";
         /** EwsUpdate */
         EwsUpdate: {
             /** Note */
@@ -2090,6 +3089,22 @@ export interface components {
              */
             state: "PENDING" | "REJECTED";
         };
+        /** OpenProposalOut */
+        OpenProposalOut: {
+            action: components["schemas"]["ActionType"];
+            /**
+             * Approval Id
+             * @description Null while the rationale is drafted
+             */
+            approval_id: string | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /** Subject Key */
+            subject_key: string;
+        };
         /** OutboxMessageOut */
         OutboxMessageOut: {
             /** Approval Item Id */
@@ -2133,7 +3148,7 @@ export interface components {
             /** Is Ubo */
             is_ubo: boolean;
             /** Nationality */
-            nationality: string;
+            nationality: string | null;
             /** Ownership Pct */
             ownership_pct: string;
             pep_status: components["schemas"]["ScreeningStatus"];
@@ -2146,6 +3161,175 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /** PortfolioBreakdown */
+        PortfolioBreakdown: {
+            /**
+             * Dimension
+             * @enum {string}
+             */
+            dimension: "industry" | "country" | "product" | "structure" | "risk_band" | "rm" | "watch_status";
+            /** Segments */
+            segments: components["schemas"]["PortfolioSegment"][];
+            /** Threshold Applies */
+            threshold_applies: boolean;
+            /** Title */
+            title: string;
+        };
+        /** PortfolioFlag */
+        PortfolioFlag: {
+            /** Dimension */
+            dimension: string;
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "SEGMENT" | "OBLIGOR";
+            /** Label */
+            label: string;
+            /** Share Pct */
+            share_pct: string;
+            /** Text */
+            text: string;
+            /** Threshold Pct */
+            threshold_pct: string;
+        };
+        /** PortfolioObligor */
+        PortfolioObligor: {
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Country */
+            country: string;
+            /** Facilities */
+            facilities: number;
+            /** Headroom */
+            headroom: string;
+            /** Industry */
+            industry: string;
+            /** Name */
+            name: string;
+            /**
+             * Over Limit
+             * @description Share above PORTFOLIO_OBLIGOR_LIMIT_PCT
+             */
+            over_limit: boolean;
+            /** Risk Rating */
+            risk_rating: number;
+            /** Rm Name */
+            rm_name: string | null;
+            /** Sanctioned */
+            sanctioned: string;
+            /** Share Pct */
+            share_pct: string | null;
+            /** Utilised */
+            utilised: string;
+            watch_status: components["schemas"]["WatchStatus"];
+        };
+        /**
+         * PortfolioOut
+         * @description Exposure and concentration over the accounts you can see. Descriptive only: the
+         *     thresholds flag a share for attention and block nothing.
+         */
+        PortfolioOut: {
+            /** Breakdowns */
+            breakdowns: components["schemas"]["PortfolioBreakdown"][];
+            /** Currency */
+            currency: string;
+            /** Flags */
+            flags: components["schemas"]["PortfolioFlag"][];
+            /**
+             * Fx Illustrative
+             * @default true
+             * @constant
+             */
+            fx_illustrative: true;
+            /** Fx Note */
+            fx_note: string;
+            /** Fx Source */
+            fx_source: string;
+            /** Obligor Limit Pct */
+            obligor_limit_pct: string;
+            /** Segment Limit Pct */
+            segment_limit_pct: string;
+            /** Top10 Share Pct */
+            top10_share_pct: string | null;
+            /** Top Obligors */
+            top_obligors: components["schemas"]["PortfolioObligor"][];
+            totals: components["schemas"]["PortfolioTotals"];
+            /**
+             * Unconverted Facilities
+             * @description Facilities left out because their currency is not in the FX table
+             */
+            unconverted_facilities: number;
+        };
+        /**
+         * PortfolioSegment
+         * @description One value of one dimension. Amounts are sanctioned limits and drawn amounts in the
+         *     portfolio currency, converted with the illustrative FX table.
+         */
+        PortfolioSegment: {
+            /** Accounts */
+            accounts: number;
+            /** Facilities */
+            facilities: number;
+            /**
+             * Headroom
+             * @description Sanctioned less drawn; negative when overdrawn
+             */
+            headroom: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Over Limit
+             * @description Share above PORTFOLIO_SEGMENT_LIMIT_PCT (industry, country, product only)
+             */
+            over_limit: boolean;
+            /** Sanctioned */
+            sanctioned: string;
+            /**
+             * Share Pct
+             * @description Share of the sanctioned limits you can see
+             */
+            share_pct: string | null;
+            /** Utilisation Pct */
+            utilisation_pct: string | null;
+            /** Utilised */
+            utilised: string;
+        };
+        /** PortfolioTotals */
+        PortfolioTotals: {
+            /** Accounts */
+            accounts: number;
+            /**
+             * Currencies
+             * @description The account currencies that were converted
+             */
+            currencies: string[];
+            /** Facilities */
+            facilities: number;
+            /** Headroom */
+            headroom: string;
+            /** Sanctioned */
+            sanctioned: string;
+            /** Utilisation Pct */
+            utilisation_pct: string | null;
+            /** Utilised */
+            utilised: string;
+        };
+        /** PrepTaskIn */
+        PrepTaskIn: {
+            /**
+             * Note
+             * @description Why the task is needed now, in your words; the reviewer reads it
+             */
+            note: string;
         };
         /**
          * Product
@@ -2165,6 +3349,11 @@ export interface components {
              * @description The approver must not be the person who started the run
              */
             four_eyes: boolean;
+            /**
+             * Proposer Roles
+             * @description Roles that may ask for it themselves (an RM only on their own accounts); empty if only an agent proposes it
+             */
+            proposer_roles?: components["schemas"]["Role"][];
         };
         /** ResolveIn */
         ResolveIn: {
@@ -2188,6 +3377,81 @@ export interface components {
             payload?: {
                 [key: string]: unknown;
             } | null;
+        };
+        /** ResolveScreeningHitIn */
+        ResolveScreeningHitIn: {
+            /**
+             * Decision
+             * @description TRUE_MATCH confirms the hit (the account is flagged); FALSE_POSITIVE clears it
+             * @enum {string}
+             */
+            decision: "TRUE_MATCH" | "FALSE_POSITIVE";
+            /**
+             * Note
+             * @description Why, in your words; the reviewer reads it
+             */
+            note: string;
+        };
+        /**
+         * ReviewDueOut
+         * @description A facility maturing within RENEWAL_WINDOW_DAYS or an annual credit review within
+         *     CREDIT_REVIEW_WINDOW_DAYS (overdue included). Nothing renews by itself: people ask for a task,
+         *     open a renewal deal or record the review.
+         */
+        ReviewDueOut: {
+            /**
+             * Approval Id
+             * @description The task approval waiting for a decision, once drafted
+             */
+            approval_id?: string | null;
+            /** Can Propose Task */
+            can_propose_task: boolean;
+            /** Can Record Review */
+            can_record_review: boolean;
+            /** Can Start Renewal Deal */
+            can_start_renewal_deal: boolean;
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Company Name */
+            company_name: string;
+            /** Currency */
+            currency: string;
+            /**
+             * Days Left
+             * @description Negative when overdue
+             */
+            days_left: number;
+            /**
+             * Due Date
+             * Format: date
+             * @description Maturity date, or the next credit review
+             */
+            due_date: string;
+            /** Facility Id */
+            facility_id?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "MATURITY" | "ANNUAL_REVIEW";
+            /** Open Renewal Deal Id */
+            open_renewal_deal_id?: string | null;
+            product?: components["schemas"]["Product"] | null;
+            /**
+             * Proposal State
+             * @description Whether a preparation task was asked for (once per item)
+             * @enum {string}
+             */
+            proposal_state: "NOT_PROPOSED" | "WAITING" | "PROPOSED";
+            /** Proposed On */
+            proposed_on?: string | null;
+            /** Sanctioned Limit */
+            sanctioned_limit?: string | null;
+            /** Subject Key */
+            subject_key: string;
         };
         /**
          * Role
@@ -2222,6 +3486,87 @@ export interface components {
              */
             warnings_acknowledged: number;
         };
+        /**
+         * ScreeningList
+         * @enum {string}
+         */
+        ScreeningList: "SANCTIONS" | "PEP";
+        /** ScreeningOverview */
+        ScreeningOverview: {
+            /**
+             * List Label
+             * @description The list owners are screened against (fictional)
+             */
+            list_label: string;
+            /**
+             * Match Score
+             * @description SCREENING_MATCH_SCORE: a possible match from here
+             */
+            match_score: string;
+            /** Owners */
+            owners: components["schemas"]["OwnerOut"][];
+            /** Results */
+            results: components["schemas"]["ScreeningResultOut"][];
+        };
+        /**
+         * ScreeningResultOut
+         * @description A possible match of an owner against the fictional test list, and how it was resolved.
+         *     Compliance, credit and admin only.
+         */
+        ScreeningResultOut: {
+            /** Approval Item Id */
+            approval_item_id: string | null;
+            /**
+             * Company Id
+             * Format: uuid
+             */
+            company_id: string;
+            /** Entry Id */
+            entry_id: string;
+            /** Entry Name */
+            entry_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            list_type: components["schemas"]["ScreeningList"];
+            /** Matched Fields */
+            matched_fields: {
+                [key: string]: unknown;
+            };
+            /** @description A decision asked for on this match, still drafted or waiting */
+            open_proposal?: components["schemas"]["OpenProposalOut"] | null;
+            /**
+             * Owner Id
+             * Format: uuid
+             */
+            owner_id: string;
+            /** Owner Name */
+            owner_name: string;
+            /** Ownership Pct */
+            ownership_pct: string;
+            /** Resolved At */
+            resolved_at: string | null;
+            /** Resolved By Name */
+            resolved_by_name: string | null;
+            /**
+             * Score
+             * @description 0 to 100, from deterministic name matching
+             */
+            score: string;
+            /**
+             * Screened At
+             * Format: date-time
+             */
+            screened_at: string;
+            status: components["schemas"]["ScreeningResultStatus"];
+        };
+        /**
+         * ScreeningResultStatus
+         * @enum {string}
+         */
+        ScreeningResultStatus: "POSSIBLE_MATCH" | "CONFIRMED_HIT" | "FALSE_POSITIVE";
         /**
          * ScreeningStatus
          * @enum {string}
@@ -2431,6 +3776,65 @@ export interface components {
          * @enum {string}
          */
         VerificationStatus: "PENDING" | "VERIFIED" | "REJECTED";
+        /**
+         * WatchStatus
+         * @description An account's credit watch classification (SPEC 3). Changed only by an approved
+         *     PLACE_ON_WATCHLIST or REMOVE_FROM_WATCHLIST (four-eyes, a credit officer).
+         * @enum {string}
+         */
+        WatchStatus: "STANDARD" | "WATCH" | "REMEDIAL";
+        /** WatchlistExitIn */
+        WatchlistExitIn: {
+            /**
+             * Note
+             * @description Why the account can come off the watchlist, in your words
+             */
+            note: string;
+        };
+        /** WatchlistIn */
+        WatchlistIn: {
+            /**
+             * Action Plan
+             * @description What will be done while the account is on the list
+             */
+            action_plan: string;
+            /**
+             * Level
+             * @description WATCH for close monitoring; REMEDIAL when the account needs a recovery plan
+             * @enum {string}
+             */
+            level: "WATCH" | "REMEDIAL";
+            /**
+             * Note
+             * @description Why, in your words; the reviewer reads it
+             */
+            note: string;
+            /**
+             * Review Date
+             * Format: date
+             * @description Next review of the entry; after today and at most a year ahead
+             */
+            review_date: string;
+        };
+        /** WatchlistReviewIn */
+        WatchlistReviewIn: {
+            /**
+             * Action Plan
+             * @description The plan going forward; leave out to keep the current one
+             */
+            action_plan?: string | null;
+            /**
+             * Note
+             * @description What the review found, in your words
+             */
+            note: string;
+            /**
+             * Review Date
+             * Format: date
+             * @description Next review of the entry; after today, at most a year ahead
+             */
+            review_date: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -2444,6 +3848,8 @@ export interface operations {
         parameters: {
             query?: {
                 q?: string | null;
+                /** @description LISTED: on the watchlist at any level; or one level */
+                watch?: ("LISTED" | "WATCH" | "REMEDIAL") | null;
             };
             header?: never;
             path?: never;
@@ -2481,6 +3887,107 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_collateral: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollateralOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_collateral: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollateralIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollateralOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_credit_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreditReviewIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -2692,6 +4199,208 @@ export interface operations {
             };
         };
     };
+    propose_clear_kyb_flag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClearKybFlagIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_review_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepTaskIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_watchlist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchlistIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_watchlist_exit: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchlistExitIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_screening: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreeningOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    run_screening: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreeningOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_account_tasks: {
         parameters: {
             query?: {
@@ -2712,6 +4421,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_watchlist_review: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                company_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WatchlistReviewIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDetail"];
                 };
             };
             /** @description Validation Error */
@@ -3345,6 +5089,76 @@ export interface operations {
             };
         };
     };
+    update_collateral: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                collateral_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CollateralPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CollateralOverview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_covenant_waiver: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                test_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CovenantWaiverIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_deals: {
         parameters: {
             query?: {
@@ -3459,6 +5273,112 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    book_facility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BookIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    mark_condition_met: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deal_id: string;
+                condition_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConditionMetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_decision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                deal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3616,6 +5536,8 @@ export interface operations {
         parameters: {
             query?: {
                 state?: string;
+                /** @description Only accounts on the watchlist */
+                watch_only?: boolean;
             };
             header?: never;
             path?: never;
@@ -3665,6 +5587,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EwsListItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    covenant_schedule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CovenantScheduleOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_renewal_task: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PrepTaskIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_renewal_deal: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                facility_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DealDetail"];
                 };
             };
             /** @description Validation Error */
@@ -3771,6 +5790,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OutboxMessageOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_portfolio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortfolioOut"];
+                };
+            };
+        };
+    };
+    list_reviews_due: {
+        parameters: {
+            query?: {
+                company_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewDueOut"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_screening_result: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreeningResultOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    propose_screening_decision: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveScreeningHitIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRunSummary"];
                 };
             };
             /** @description Validation Error */

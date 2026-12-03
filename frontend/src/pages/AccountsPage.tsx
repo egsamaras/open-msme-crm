@@ -1,11 +1,12 @@
 import { Search } from 'lucide-react'
 import { useDeferredValue, useState } from 'react'
-import { Link } from 'react-router'
+import { Link, useSearchParams } from 'react-router'
 import type { AccountListItem, Role } from '@/api/client'
 import { useMe } from '@/auth'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
 import { daysUntil, expiryLabel, formatDate, formatMoney, formatPct, percentOf, titleCase } from '@/lib/format'
-import { useAccounts } from './accounts'
+import { WatchBadge } from '@/components/WatchlistPanel'
+import { useAccounts, type WatchFilter } from './accounts'
 
 const KYB_TONE = { VERIFIED: 'good', PENDING_RENEWAL: 'warn', FLAGGED: 'bad' } as const
 
@@ -42,15 +43,27 @@ function UtilisationBar({ row }: { row: AccountListItem }) {
   )
 }
 
+const WATCH_FILTERS: { value: WatchFilter | ''; label: string }[] = [
+  { value: '', label: 'All accounts' },
+  { value: 'LISTED', label: 'On the watchlist' },
+  { value: 'WATCH', label: 'Watch' },
+  { value: 'REMEDIAL', label: 'Remedial' },
+]
+const isWatchFilter = (v: string | null): v is WatchFilter => v === 'LISTED' || v === 'WATCH' || v === 'REMEDIAL'
+
 export function AccountsPage() {
   const [q, setQ] = useState('')
   const deferred = useDeferredValue(q.trim())
-  const accounts = useAccounts(deferred)
+  // The watchlist filter lives in the address (?watch=LISTED), so other pages can link to it.
+  const [params, setParams] = useSearchParams()
+  const requested = params.get('watch')
+  const watch = isWatchFilter(requested) ? requested : null
+  const accounts = useAccounts(deferred, watch)
   const role = useMe().data?.role ?? 'RM'
   const wholeBank = role !== 'RM'
   const compliance = role === 'COMPLIANCE'
   const n = accounts.data?.length ?? 0
-  const count = accounts.data && !deferred ? ` ${n} ${n === 1 ? 'account' : 'accounts'}.` : ''
+  const count = accounts.data && !deferred && !watch ? ` ${n} ${n === 1 ? 'account' : 'accounts'}.` : ''
 
   return (
     <>
@@ -58,16 +71,26 @@ export function AccountsPage() {
         title="Accounts"
         description={`${DESCRIPTION[role]}${count} Amounts are in each client's own currency.`}
         actions={
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-400" aria-hidden />
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search name or CR number"
-              aria-label="Search accounts"
-              className="w-72 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Watchlist filter"
+              value={watch ?? ''}
+              onChange={(e) => setParams(e.target.value ? { watch: e.target.value } : {}, { replace: true })}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-sm"
+            >
+              {WATCH_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+            </select>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-2.5 size-4 text-slate-400" aria-hidden />
+              <input
+                type="search"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Search name or CR number"
+                aria-label="Search accounts"
+                className="w-72 rounded-lg border border-slate-300 bg-white py-2 pl-9 pr-3 text-sm"
+              />
+            </div>
           </div>
         }
       />
@@ -79,6 +102,8 @@ export function AccountsPage() {
         ) : accounts.data.length === 0 ? (
           deferred ? (
             <EmptyState title="No accounts match">Try a different name or CR number.</EmptyState>
+          ) : watch ? (
+            <EmptyState title="No accounts on the watchlist at this level" />
           ) : (
             <EmptyState title={wholeBank ? 'No accounts yet' : 'No accounts are assigned to you yet'} />
           )
@@ -93,6 +118,7 @@ export function AccountsPage() {
                   {compliance ? <th className="px-3 py-3 font-medium">Next expiry</th> : <th className="px-3 py-3 font-medium">Utilisation</th>}
                   <th className="px-3 py-3 font-medium">Risk</th>
                   <th className="px-3 py-3 font-medium">KYB</th>
+                  <th className="px-3 py-3 font-medium">Watch</th>
                   <th className="px-3 py-3 font-medium">Alerts</th>
                   {wholeBank && <th className="px-3 py-3 font-medium">RM</th>}
                 </tr>
@@ -121,6 +147,13 @@ export function AccountsPage() {
                     <td className="px-3 py-3 tabular-nums">{a.risk_rating}/10</td>
                     <td className="px-3 py-3">
                       <Badge tone={KYB_TONE[a.kyb_status]}>{titleCase(a.kyb_status)}</Badge>
+                    </td>
+                    <td className="px-3 py-3">
+                      {a.watch_status && a.watch_status !== 'STANDARD' ? (
+                        <WatchBadge status={a.watch_status} />
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
                     </td>
                     <td className="px-3 py-3">
                       {a.open_ews > 0 ? <Badge tone="bad">{a.open_ews} open</Badge> : <span className="text-slate-400">—</span>}

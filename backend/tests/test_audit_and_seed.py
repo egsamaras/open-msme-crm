@@ -1,5 +1,5 @@
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -71,6 +71,50 @@ async def test_seed_is_idempotent(session: AsyncSession) -> None:
     before = await counts()
     await seed(session)
     assert await counts() == before
+
+
+async def test_a_reseed_leaves_one_open_watchlist_review_task(session: AsyncSession) -> None:
+    """Re-seeding on a later day moves Nakheel Dates' review date; the seeded review task has a
+    fixed id (its due date moves with it), and any other open review task on the account (an
+    earlier seed's, under the old date-derived id, or one a recorded review opened) is closed."""
+    import uuid
+    from datetime import UTC, datetime, timedelta
+
+    from app.db.seed import WATCHLIST_PLANT, WATCHLIST_REVIEW_TASK, sid
+    from app.models import Task
+    from app.models.enums import TaskSource, TaskStatus
+
+    nakheel = sid("company", WATCHLIST_PLANT)
+    today = datetime.now(UTC).date()
+    stale = Task(
+        id=uuid.uuid4(),
+        company_id=nakheel,
+        title="Watchlist review: Nakheel Dates (Watch)",
+        due_date=today - timedelta(days=3),
+        status=TaskStatus.OPEN,
+        source=TaskSource.AGENT,
+    )
+    stale_id = stale.id
+    session.add(stale)
+    await session.commit()
+    try:
+        await seed(session)
+        session.expire_all()
+        open_ids = list(
+            await session.scalars(
+                select(Task.id).where(
+                    Task.company_id == nakheel,
+                    Task.status == TaskStatus.OPEN,
+                    Task.title.startswith("Watchlist review:"),
+                )
+            )
+        )
+        assert open_ids == [WATCHLIST_REVIEW_TASK]
+        seeded = await session.get(Task, WATCHLIST_REVIEW_TASK)
+        assert seeded is not None and seeded.due_date == today + timedelta(days=10)
+    finally:
+        await session.execute(delete(Task).where(Task.id == stale_id))
+        await session.commit()
 
 
 async def test_each_company_has_two_different_contacts(session: AsyncSession) -> None:

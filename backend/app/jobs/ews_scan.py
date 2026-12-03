@@ -2,12 +2,14 @@
 
 Runs the same graphs as the button, attributed to no user ("system"). Each flagged company's
 review stops at its approval, which a person resolves later in the app. While the scan, the
-early-warning review or every agent is paused (the kill switch), it starts nothing, prints why and
-exits with status 1 so the scheduler shows the skipped run. A scan that ends FAILED (a pause that
-lands after it started, or any error) also exits with status 1, its error on stderr. The summary
-counts as waiting only the child reviews that reached their approval; a child review that failed
-(a blocking guard, a citation error, a provider error) is listed on stderr with its error, and
-the job then exits with status 1 too, so no flagged company is left without a review unseen.
+early-warning review, the proposal drafter (watchlist entries) or every agent is paused (the kill
+switch), it starts nothing, prints why and exits with status 1 so the scheduler shows the skipped
+run. A scan that ends FAILED (a pause that lands after it started, or any error) also exits with
+status 1, its error on stderr. The summary counts as waiting only the child reviews (and
+watchlist proposals, listed apart when there are any) that reached their approval; a child run
+that failed (a blocking guard, a citation error, a provider error) is listed on stderr with its
+error, and the job then exits with status 1 too, so no flagged company is left without a review
+unseen. Before starting, it ends runs a stopped process left (`runtime.sweep_orphaned_runs`).
 """
 
 import asyncio
@@ -16,9 +18,9 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.agents import graphs  # noqa: F401  (registers the graphs)
+from app.agents import graphs, runtime  # noqa: F401  (graphs registers the graphs)
 from app.agents.checkpointer import close_checkpointer, open_checkpointer
-from app.agents.graphs.ews import drive_scan, start_scan
+from app.agents.graphs.ews import REVIEW, WATCH_AGENT, drive_scan, start_scan
 from app.core.config import get_settings
 from app.db.session import dispose_engine, get_sessionmaker
 from app.models import AgentRun
@@ -35,6 +37,7 @@ def _error(run: AgentRun) -> str:
 async def main() -> None:
     await open_checkpointer(get_settings().checkpoint_database_url)
     try:
+        await runtime.sweep_orphaned_runs()
         async with get_sessionmaker()() as session:
             try:
                 run = await start_scan(session, None)
@@ -57,16 +60,21 @@ async def main() -> None:
         if done.status == AgentRunStatus.FAILED:
             print(f"Scan FAILED. {_error(done)}.", file=sys.stderr)
             raise SystemExit(1)
-        waiting = sum(c.status == AgentRunStatus.AWAITING_APPROVAL for c in children)
+        reviews = [c for c in children if c.agent_name == REVIEW]
+        watch = [c for c in children if c.agent_name == WATCH_AGENT]
+        waiting = sum(c.status == AgentRunStatus.AWAITING_APPROVAL for c in reviews)
+        watch_waiting = sum(c.status == AgentRunStatus.AWAITING_APPROVAL for c in watch)
         failed = [c for c in children if c.status == AgentRunStatus.FAILED]
+        listed = f"{count(watch_waiting, 'watchlist proposal')} and " if watch else ""
         summary = (
             f"Scan {done.status.value}: {count(result.get('signals_found', 0), 'signal')} found, "
             f"{result.get('new_signals', 0)} new, {result.get('raised_to_high', 0)} raised to "
-            f"high, {count(waiting, 'review')} waiting for approval"
+            f"high, {listed}{count(waiting, 'review')} waiting for approval"
         )
         print(f"{summary}, {len(failed)} failed." if failed else f"{summary}.")
         for c in failed:
-            print(f"Review {c.id} (company {c.company_id}) FAILED. {_error(c)}.", file=sys.stderr)
+            kind = "Review" if c.agent_name == REVIEW else "Watchlist proposal"
+            print(f"{kind} {c.id} (company {c.company_id}) FAILED. {_error(c)}.", file=sys.stderr)
         if failed:
             raise SystemExit(1)
     finally:

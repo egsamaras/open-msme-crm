@@ -16,6 +16,7 @@ const AgentRegisterPage = lazy(() => import('@/pages/AgentRegisterPage').then((m
 const GovernancePage = lazy(() => import('@/pages/GovernancePage').then((m) => ({ default: m.GovernancePage })))
 const AuditPage = lazy(() => import('@/pages/AuditPage').then((m) => ({ default: m.AuditPage })))
 const RiskPage = lazy(() => import('@/pages/risk/RiskPage').then((m) => ({ default: m.RiskPage })))
+const PortfolioPage = lazy(() => import('@/pages/PortfolioPage').then((m) => ({ default: m.PortfolioPage })))
 const PipelinePage = lazy(() => import('@/pages/pipeline/PipelinePage').then((m) => ({ default: m.PipelinePage })))
 
 function Lazy({ children }: { children: ReactNode }) {
@@ -36,6 +37,7 @@ function buildRouter(user: User) {
             { path: 'accounts/:id', element: <Lazy><AccountPage /></Lazy> },
             { path: 'deals', element: <Lazy><PipelinePage /></Lazy> },
             { path: 'risk', element: <Lazy><RiskPage /></Lazy> },
+            { path: 'portfolio', element: <Lazy><PortfolioPage /></Lazy> },
             { path: 'approvals', element: <Lazy><ApprovalsPage /></Lazy> },
             { path: 'audit', element: <Lazy><AuditPage /></Lazy> },
             { path: 'agents', element: <Lazy><AgentRegisterPage /></Lazy> },

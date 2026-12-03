@@ -3,6 +3,8 @@ import { useApprovalCount } from '@/api/agents'
 import { useMyTasks } from '@/api/queries'
 import { AddTaskButton } from '@/components/AddTaskForm'
 import { DemoTour } from '@/components/DemoTour'
+import { ReviewsDueCard } from '@/components/ReviewsDueCard'
+import { useReviewsDue } from '@/api/renewals'
 import { ScanPanel } from '@/components/ScanPanel'
 import { TaskList } from '@/components/TaskList'
 import type { User } from '@/api/client'
@@ -30,6 +32,7 @@ export function CommandCentrePage({ user }: { user: User }) {
   const accounts = useAccounts('')
   const tasks = useMyTasks()
   const approvals = useApprovalCount()
+  const due = useReviewsDue()
   const first = user.full_name.split(' ')[0]
 
   return (
@@ -43,7 +46,7 @@ export function CommandCentrePage({ user }: { user: User }) {
       ) : (
         (() => {
           const rows = accounts.data
-          // Limits are in different currencies, so the portfolio view uses ratios and counts.
+          // Limits are in different currencies, so this page uses ratios and counts. Only /portfolio sums them (illustrative FX).
           const utils = rows
             .map((r) => percentOf(r.total_utilized, r.total_limit))
             .filter((v): v is number => v !== null)
@@ -71,6 +74,11 @@ export function CommandCentrePage({ user }: { user: User }) {
           <span className="font-medium underline">Review</span>
         </Link>
       )}
+      {due.isError ? (
+        <div className="mt-6"><ErrorState error={due.error} onRetry={() => void due.refetch()} /></div>
+      ) : due.data ? (
+        <ReviewsDueCard items={due.data} className="mt-6" />
+      ) : null}
       <div className="mt-6 grid gap-4 lg:grid-cols-[3fr_2fr]">
         <Card className="p-5">
           <h2 className="mb-2 text-sm font-semibold">My open tasks</h2>

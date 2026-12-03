@@ -150,3 +150,62 @@ export function useUpdateDeal(id: string) {
     },
   })
 }
+
+export type DecisionIn = Schemas['DecisionIn']
+export type CreditDecision = Schemas['CreditDecisionOut']
+export type CovenantTerm = Schemas['CovenantTerm-Input']
+
+/** Refresh the deal everywhere after a decision, a condition or a booking (a booking adds a facility). */
+function useDealSaved(id: string) {
+  const qc = useQueryClient()
+  return (deal: DealDetail) => {
+    qc.setQueryData(['deals', id], deal)
+    void qc.invalidateQueries({ queryKey: ['deals'] })
+    void qc.invalidateQueries({ queryKey: ['accounts', deal.company_id] })
+  }
+}
+
+/** A credit officer's decision on a deal in Approval. A decline moves the deal to Lost. */
+export function useRecordDecision(id: string) {
+  const saved = useDealSaved(id)
+  return useMutation({
+    mutationFn: async (body: DecisionIn) =>
+      unwrap(await api.POST('/api/deals/{deal_id}/decision', { params: { path: { deal_id: id } }, body })),
+    onSuccess: saved,
+  })
+}
+
+/** Mark a condition precedent met, with a note (the account's RM, a credit officer or admin). */
+export function useMarkConditionMet(id: string) {
+  const saved = useDealSaved(id)
+  return useMutation({
+    mutationFn: async ({ conditionId, note }: { conditionId: string; note: string }) =>
+      unwrap(
+        await api.PATCH('/api/deals/{deal_id}/conditions/{condition_id}', {
+          params: { path: { deal_id: id, condition_id: conditionId } },
+          body: { note },
+        }),
+      ),
+    onSuccess: saved,
+  })
+}
+
+/**
+ * Book the approved facility; the deal moves to Disbursed. A renewal that leaves out covenants the
+ * facility carries must list them under `dropCovenants`, confirming they are removed.
+ */
+export function useBookFacility(id: string) {
+  const saved = useDealSaved(id)
+  return useMutation({
+    mutationFn: async ({ initialDrawdown, dropCovenants = [] }: { initialDrawdown: string; dropCovenants?: string[] }) =>
+      unwrap(
+        await api.POST('/api/deals/{deal_id}/book', {
+          params: { path: { deal_id: id } },
+          body: dropCovenants.length > 0
+            ? { initial_drawdown: initialDrawdown, drop_covenants: dropCovenants }
+            : { initial_drawdown: initialDrawdown },
+        }),
+      ),
+    onSuccess: saved,
+  })
+}

@@ -30,7 +30,7 @@ from app.schemas.agents import (
     LlmTaskOut,
     ProposedActionOut,
 )
-from app.services.approvals import four_eyes_for, roles_for
+from app.services.approvals import four_eyes_for, proposer_roles_for, roles_for
 
 CITATION_CHECK = "citation_check"
 
@@ -109,6 +109,9 @@ def llm_task(task: str) -> LlmTaskOut:
     )
 
 
+PROPOSAL_AGENT = "proposal"  # `services.proposals.AGENT`
+
+
 def agent_card(name: str, card: cards.AgentCard) -> AgentCardOut:
     tasks = [llm_task(t) for t in card.llm_tasks]
     categories = list(dict.fromkeys(c.name for t in tasks for c in t.data_categories))
@@ -128,6 +131,13 @@ def agent_card(name: str, card: cards.AgentCard) -> AgentCardOut:
                 action=a,
                 approval_roles=sorted(roles_for(a), key=lambda r: (r == Role.ADMIN, r)),
                 four_eyes=four_eyes_for(a),
+                # Only the proposal drafter acts on a person's request; other graphs propose
+                # some of the same actions (CREATE_TASK) on their own.
+                proposer_roles=(
+                    sorted(proposer_roles_for(a), key=lambda r: (r == Role.ADMIN, r))
+                    if name == PROPOSAL_AGENT
+                    else []
+                ),
             )
             for a in card.proposes
         ],

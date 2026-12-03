@@ -31,7 +31,13 @@ EXTRACTION_GROUNDING = "extraction_grounding"
 
 # Tasks whose prose is checked for ungrounded figures, and which fields of each are client-facing.
 NARRATIVE_TASKS = frozenset(
-    {"cam_draft.sections", "ews_review.root_cause", "ews_review.draft", "briefing.synthesize"}
+    {
+        "cam_draft.sections",
+        "ews_review.root_cause",
+        "ews_review.draft",
+        "briefing.synthesize",
+        "proposal.rationale",
+    }
 )
 CLIENT_FACING_FIELDS: dict[str, tuple[str, ...]] = {
     "ews_review.draft": ("email_subject", "email_body"),
@@ -62,7 +68,8 @@ CLIENT_BANNED_TERMS: tuple[tuple[str, str], ...] = (
     ),
     (
         "alert trigger code",
-        r"\b(?:CASHFLOW_DROP|UTILI[SZ]ATION_SPIKE|DOC_EXPIRY|BOUNCED_CHEQUES|COVENANT_BREACH)\b",
+        r"\b(?:CASHFLOW_DROP|UTILI[SZ]ATION_SPIKE|DOC_EXPIRY|BOUNCED_CHEQUES|COVENANT_BREACH"
+        r"|VALUATION_STALE)\b",
     ),
     (
         "internal threshold name",

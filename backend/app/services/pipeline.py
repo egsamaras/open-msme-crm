@@ -25,7 +25,8 @@ OPEN_STAGES = (
 )
 
 # APPROVAL is reached only by submitting a credit memo through the four-eyes approval flow
-# (SPEC 4.2, graph 4); DISBURSED only by a credit officer after approval.
+# (SPEC 4.2, graph 4). Out of APPROVAL a credit officer records the decision (a decline moves the
+# deal to LOST) and DISBURSED is reached only by booking the facility (app/services/credit.py).
 CREDIT_ROLES = frozenset({Role.CREDIT_OFFICER, Role.ADMIN})
 
 
@@ -99,16 +100,18 @@ def checklist_complete(items: Iterable[ChecklistItem]) -> bool:
     return all(i.state == VerificationStatus.VERIFIED.value for i in items)
 
 
-def allowed_stages(current: DealStage, role: Role) -> list[DealStage]:
+def allowed_stages(current: DealStage, role: Role, *, decided: bool = False) -> list[DealStage]:
     """Stages this role may move a deal to by hand from `current`.
 
-    RMs work the open stages. Credit officers act only once a deal is in APPROVAL.
-    Compliance can't move deals. Admin can do both.
+    RMs work the open stages. Credit officers act only once a deal is in APPROVAL, and only to
+    LOST once the credit decision is recorded (the client walked away from an approval); never to
+    DISBURSED, which only booking the facility reaches. Compliance can't move deals. Admin can do
+    both.
     """
     if current in (DealStage.DISBURSED, DealStage.LOST):
         return []
     if current == DealStage.APPROVAL:
-        return [DealStage.DISBURSED, DealStage.LOST] if role in CREDIT_ROLES else []
+        return [DealStage.LOST] if role in CREDIT_ROLES and decided else []
     if role in (Role.RM, Role.ADMIN):
         return [s for s in (*OPEN_STAGES, DealStage.LOST) if s != current]
     return []

@@ -47,7 +47,12 @@ from app.models.enums import (
     VerificationStatus,
 )
 from app.services import financial_math as fm
-from app.services.ews_rules import WORKING_CAPITAL_PRODUCTS, documents_in_force
+from app.services.ews_rules import (
+    WORKING_CAPITAL_PRODUCTS,
+    documents_in_force,
+    limit_history,
+    limit_on,
+)
 from app.services.pipeline import REQUIRED_DOCUMENTS
 from app.services.wording import count
 
@@ -192,10 +197,14 @@ async def fetch_account_context(state: State) -> State:
             )
         )
         rm = await session.get(User, company.rm_id) if company.rm_id else None
+        limit_changes = await limit_history(session, [f.id for f in facilities])
+    limits = {f.id: f.sanctioned_limit for f in facilities}
     by_fac: dict[uuid.UUID, list[dict[str, Any]]] = {}
     for u in util:
+        # Each point carries the limit in force when it was recorded: a renewal changes the limit.
+        limit = limit_on(limits[u.facility_id], limit_changes.get(u.facility_id, []), u.as_of)
         by_fac.setdefault(u.facility_id, []).append(
-            {"as_of": u.as_of.isoformat(), "utilized": str(u.utilized_amount)}
+            {"as_of": u.as_of.isoformat(), "utilized": str(u.utilized_amount), "limit": str(limit)}
         )
     facts = {
         "today": today.isoformat(),
@@ -284,7 +293,8 @@ def compute_metrics(facts: dict[str, Any]) -> dict[str, Any]:
         points = [
             (date.fromisoformat(w["as_of"]), p)
             for w in f["weekly"]
-            if (p := fm.utilization_pct(Decimal(w["utilized"]), limit)) is not None
+            if (p := fm.utilization_pct(Decimal(w["utilized"]), Decimal(w.get("limit", limit))))
+            is not None
         ]
         days_high = fm.days_continuously_above(points, HIGH_UTILIZATION_PCT)
         row = {

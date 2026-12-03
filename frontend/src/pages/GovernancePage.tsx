@@ -19,7 +19,22 @@ const OUTCOMES = [
   { key: 'edited', label: 'Edited, then approved', color: '#d97706' },
   { key: 'rejected', label: 'Rejected', color: '#e11d48' },
   { key: 'pending', label: 'Waiting', color: '#94a3b8' },
+  { key: 'approved_not_applied', label: 'Approved, not applied', color: '#7c3aed' },
+  { key: 'closed_without_decision', label: 'Closed without a decision', color: '#475569' },
 ] as const
+
+type DecisionCounts = Pick<GovernanceMetrics['decisions'], 'decided' | 'pending' | 'approved_not_applied' | 'closed_without_decision'>
+
+/**
+ * How the proposals split: decided + waiting + approved but not applied (the run failed after approval,
+ * so nothing changed) + closed without a decision (the run stopped first). These four add up to proposed.
+ */
+function proposalsDetail(d: DecisionCounts) {
+  const parts = [`${int(d.decided)} decided`, `${int(d.pending)} waiting`]
+  if (d.approved_not_applied > 0) parts.push(`${int(d.approved_not_applied)} approved but not applied`)
+  if (d.closed_without_decision > 0) parts.push(`${int(d.closed_without_decision)} closed without a decision`)
+  return parts.join(', ')
+}
 
 const FAILURES = [
   { key: 'citation', label: 'Cited a record it was not given' },
@@ -59,7 +74,7 @@ function Kpis({ data }: { data: GovernanceMetrics }) {
   const cost = r.llm.illustrative_cost
   return (
     <ul aria-label="Key figures" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Tile label="Proposals" value={int(d.proposed)} detail={`${int(d.decided)} decided, ${int(d.pending)} waiting`} />
+      <Tile label="Proposals" value={int(d.proposed)} detail={proposalsDetail(d)} />
       <Tile label="Override rate" value={rate(d.override_rate_pct)} detail={`Edited ${rate(d.edit_rate_pct)}, rejected ${rate(d.rejection_rate_pct)}`} />
       <Tile label="Approved as drafted" value={rate(d.approval_rate_pct)} detail="Of decided proposals" />
       <Tile label="Time to decision" value={formatDuration(d.median_decision_seconds)} detail={`Median; 90th percentile ${formatDuration(d.p90_decision_seconds)}`} />
@@ -80,7 +95,9 @@ function OutcomeChart({ agents }: { agents: AgentStats[] }) {
   if (rows.length === 0) return <p className="text-sm text-slate-500">No proposals in this period.</p>
   const data = rows.map((a) => ({ name: a.title, ...a.decisions }))
   const summary = rows
-    .map((a) => `${a.title}: ${a.decisions.approved} approved, ${a.decisions.edited} edited, ${a.decisions.rejected} rejected, ${a.decisions.pending} waiting`)
+    .map(({ title, decisions: d }) =>
+      `${title}: ${d.approved} approved, ${d.edited} edited, ${d.rejected} rejected, ${d.pending} waiting, ` +
+      `${d.approved_not_applied} approved but not applied, ${d.closed_without_decision} closed without a decision`)
     .join('; ')
   return (
     <div className="h-64" role="img" aria-label={`Decision outcomes per agent. ${summary}`}>
@@ -113,6 +130,8 @@ function AgentTable({ agents, showCost }: { agents: AgentStats[]; showCost: bool
             <th scope="col" className="px-2 text-right font-medium">Edited</th>
             <th scope="col" className="px-2 text-right font-medium">Rejected</th>
             <th scope="col" className="px-2 text-right font-medium">Waiting</th>
+            <th scope="col" className="px-2 text-right font-medium">Approved, not applied</th>
+            <th scope="col" className="px-2 text-right font-medium">Closed without a decision</th>
             <th scope="col" className="px-2 text-right font-medium">Override rate</th>
             <th scope="col" className="px-2 text-right font-medium">Median / p90 decision</th>
             <th scope="col" className="px-2 text-right font-medium">Runs</th>
@@ -135,6 +154,8 @@ function AgentTable({ agents, showCost }: { agents: AgentStats[]; showCost: bool
               <td className="px-2 text-right">{d.edited}</td>
               <td className="px-2 text-right">{d.rejected}</td>
               <td className="px-2 text-right">{d.pending}</td>
+              <td className="px-2 text-right">{d.approved_not_applied}</td>
+              <td className="px-2 text-right">{d.closed_without_decision}</td>
               <td className="px-2 text-right">{rate(d.override_rate_pct)}</td>
               <td className="whitespace-nowrap px-2 text-right">
                 {formatDuration(d.median_decision_seconds)} / {formatDuration(d.p90_decision_seconds)}
@@ -166,6 +187,9 @@ function ActionTable({ actions }: { actions: GovernanceMetrics['actions'] }) {
             <th scope="col" className="px-2 text-right font-medium">Approved</th>
             <th scope="col" className="px-2 text-right font-medium">Edited</th>
             <th scope="col" className="px-2 text-right font-medium">Rejected</th>
+            <th scope="col" className="px-2 text-right font-medium">Waiting</th>
+            <th scope="col" className="px-2 text-right font-medium">Approved, not applied</th>
+            <th scope="col" className="px-2 text-right font-medium">Closed without a decision</th>
             <th scope="col" className="px-2 text-right font-medium">Override rate</th>
             <th scope="col" className="pl-2 text-right font-medium">Median decision</th>
           </tr>
@@ -173,11 +197,17 @@ function ActionTable({ actions }: { actions: GovernanceMetrics['actions'] }) {
         <tbody className="divide-y divide-slate-100 tabular-nums">
           {actions.map((a) => (
             <tr key={a.action_type}>
-              <th scope="row" className="py-2 pr-3 text-left font-medium">{ACTION_LABEL[a.action_type] ?? titleCase(a.action_type)}</th>
+              <th scope="row" className="py-2 pr-3 text-left font-medium">
+                {ACTION_LABEL[a.action_type] ?? titleCase(a.action_type)}
+                {a.human_initiated && <span className="block text-xs font-normal text-slate-500">Asked for by a person; not a measure of the agent</span>}
+              </th>
               <td className="px-2 text-right">{a.proposed}</td>
               <td className="px-2 text-right">{a.approved}</td>
               <td className="px-2 text-right">{a.edited}</td>
               <td className="px-2 text-right">{a.rejected}</td>
+              <td className="px-2 text-right">{a.pending}</td>
+              <td className="px-2 text-right">{a.approved_not_applied}</td>
+              <td className="px-2 text-right">{a.closed_without_decision}</td>
               <td className="px-2 text-right">{rate(a.override_rate_pct)}</td>
               <td className="pl-2 text-right">{formatDuration(a.median_decision_seconds)}</td>
             </tr>
@@ -257,7 +287,7 @@ export function GovernancePage() {
       ) : (
         <div className="space-y-5">
           <Kpis data={data!} />
-          <Section title="Decision outcomes per agent" description="Each bar is one agent's proposals, by what the reviewer did.">
+          <Section title="Decision outcomes per agent" description="Each bar is one agent's proposals, by what the reviewer did. Approved but not applied: the run failed after approval, so nothing changed. Closed without a decision: the run stopped before anyone decided.">
             <OutcomeChart agents={data!.agents} />
           </Section>
           <Section title="Per agent">

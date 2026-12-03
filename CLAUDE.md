@@ -34,6 +34,7 @@ uv sync
 uv run alembic upgrade head
 uv run python -m app.db.seed                # idempotent
 uv run python -m app.jobs.ews_scan          # early-warning scan, as cron would run it
+uv run python -m app.jobs.renewals          # ask for a task for every review or renewal due (not run by seed/reset)
 uv run python -m app.db.reset --yes         # wipe, migrate and seed DATABASE_URL (never production)
 uv run python -m app.agents.register_doc    # regenerate docs/AGENT_REGISTER.md (CI: --check)
 uv run uvicorn app.main:app --reload --port 8000
@@ -58,7 +59,9 @@ database. Find elements by role and accessible name (approval cards are `article
 "<action>: <account>"), not by CSS classes; a UI change that breaks a role or name is a real
 accessibility regression too. `07-demo-helpers.spec.ts` presses **Reset demo data** (start and end),
 so a spec after it (`08-governance.spec.ts`) starts from a fresh seed and may assert exact counts;
-anything that needs 01-06's data goes before 07. A spec that pauses an agent lifts every pause in
+anything that needs 01-06's data goes before 07. The banking-depth flows (09-12) also run on
+that seed, after 08, and touch different accounts (Marina Cafe, Oasis Clinics, Pearl Bay Foods,
+Nakheel Dates, Sadaf Build). A spec that pauses an agent lifts every pause in
 `afterEach` (`liftPauses` in `e2e/helpers.ts`).
 
 ## Rules that are easy to get wrong
@@ -75,15 +78,94 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
 - **HITL nodes:** `propose_*` (idempotent upsert of the ApprovalItem) → `await_*` (only `interrupt()`,
   nothing else — it re-runs on resume) → `apply_*`. Resume only via
   `POST /api/approvals/{id}/resolve`.
-- **Four-eyes:** for CAM submission, EWS escalation and KYB changes, reviewer ≠ initiator, enforced on
-  the server.
+- **Four-eyes:** for CAM submission, EWS escalation, KYB changes (flag, register update, clearing a
+  flag), screening decisions, covenant waivers and watchlist changes, reviewer ≠ initiator, enforced
+  on the server (`FOUR_EYES_ROLES` in `app/models/enums.py`).
+- **A person's request is a `proposal` run, never a hand-written ApprovalItem.** Routes under
+  `app/api/routes/proposals.py` call `services/proposals.start` (hidden account 404, wrong role
+  403, stale request or one already live 409, paused 503; audited `proposal.requested`), which
+  starts graph `proposal`: deterministic code loads the evidence and sets the outcome, the model
+  writes only the rationale (`proposal.rationale`), then an ordinary approval step. The requester is
+  the run's initiator, so four-eyes applies. Who may ask is `PROPOSER_ROLES` (an RM only on an
+  account they hold). New request types get a `ProposalSpec` in `SPECS`, a payload, an applier and
+  `LOCKED_FIELDS` (the request, note and evidence stay locked; reviewers edit the rationale and
+  what the action allows).
+- **One live run per subject.** `runtime.create_run(subject_key=...)` raises `ProposalInFlight`
+  (409) while a run with the same agent and key is `RUNNING` or `AWAITING_APPROVAL` (partial unique
+  index). Keys are built only in `services/proposals.subject_key_for`: `kyb_flag:{company_id}`,
+  `screening:{result_id}`, `waiver:{facility_id}:{covenant_key}`, `watch:{company_id}:{level}`,
+  `watch_exit:{company_id}`, `renewal:{facility_id}:{maturity}`, `review:{company_id}:{date}`.
+- **Approve-time checks** live in `app/services/preconditions.py` (`approve_blockers`): the card
+  shows `approve_blocker` and the resolve route answers 409 for a stale item; rejecting always
+  works; the applier checks again and skips (the `CLEAR_KYB_FLAG` applier re-checks for a
+  confirmed screening hit). Watchlist items block when the account's level moved (place and
+  remove; also when it moved and came back, `watchlist.level_changed_since`) and,
+  unedited, when the review date has passed (approving with an edited date is
+  checked by `actions.edit_error` instead: after today and within a year
+  (`watchlist.review_date_too_far`), and never a level edited to the account's current one); an
+  unedited review date more than a year ahead also blocks; a scan entry blocks once none of its
+  reasons is still there, and a scan `WATCH`-to-`REMEDIAL` escalation once a watchlist review was
+  recorded since (`watchlist.py`); a `CLEAR_KYB_FLAG` blocks at approve time too while an owner has
+  a confirmed hit; an `ESCALATE_EWS` blocks once all the alerts it cites were resolved since (a
+  waiver, say), and its applier then skips and applies nothing; a waiver blocks when its test is superseded by a later testable test
+  (`covenants.superseded_reason`), another waiver of the covenant is in force, or the covenant is
+  no longer in force after a renewal (only the latest testable test can be waived, also checked
+  on asking); an `UPDATE_KYB_RECORD` blocks when it removes an owner with a confirmed hit or an
+  open match; a renewal or review task blocks once it is no longer due
+  (`renewals.no_longer_due`); and any item blocks once its run is not `AWAITING_APPROVAL`
+  (`RUN_NOT_WAITING`).
+- **Orphaned runs.** A `RUNNING` run untouched for `runtime.STALE_RUN_AFTER` (30 minutes) is
+  failed by `runtime.fail_stale_runs`: for its own subject when a proposal starts, and for all at
+  startup (`main.fail_orphaned_runs`), every `runtime.SWEEP_EVERY` (5 minutes) while the app runs
+  (`runtime.sweep_periodically`) and at the start of each cron job (`runtime.sweep_orphaned_runs`
+  in `jobs/ews_scan.py` and `jobs/renewals.py`); a failed run's `PENDING` items are closed as `REJECTED`
+  with no reviewer and `runtime.ORPHANED_ITEM_NOTE` (`runtime.close_orphaned_items`). Until then,
+  the account page, the review-due list and the scan's watchlist candidates ignore such a run
+  (`runtime.not_orphaned`).
+- **Screening** (`services/screening.py`, fictional list in `app/data/screening_list.json`, every
+  entry `fictional: true`; demo-grade matching with a 15-point penalty for a different
+  nationality when the owner's nationality is on record; owners added by a KYB register update
+  have none). RMs never see screening runs: `visible_runs` and `can_see_run` hide subject keys
+  starting `screening:`, and screening results answer 403 to an RM. The credit gate is one function,
+  `screening.gate_blockers` (an owner at or above the UBO threshold `PENDING` or `HIT`), used by
+  `DealDetail.blockers`, the `SUBMIT_CAM` approve check and its applier, and booking.
+- **Credit decisions are people's forms** (`services/credit.py`, SPEC 9), audited, never an
+  ApprovalItem. Booking is the only route to `DISBURSED` (`pipeline.allowed_stages` refuses it by
+  hand), and a deal leaves `APPROVAL` for `LOST` by hand only once a decision is recorded.
+  The decision is recorded by a credit officer or admin who neither owns nor opened the deal nor
+  started its credit memo draft (`credit.decision_blockers`, opener = actor of its first
+  `deal.create` audit event, drafters = whoever started a `cam_draft` run on it,
+  `credit.memo_drafters`).
+  Recording the decision, booking or moving the deal to `LOST` closes the open "Credit decision"
+  task (`credit.close_decision_task`, found by the approval item id in `draft_cam`, row-locked
+  before the first audit record).
+  Booking a renewal deal (`renews_facility_id`) updates that facility in place, and is refused
+  when the renewed limit is below the drawn amount, or when the decision leaves out a covenant
+  the facility carries that the request does not confirm in `drop_covenants` (a covenant kept on
+  another test frequency counts too: booking re-books it from today, so its earlier tests stop
+  counting). The memo figures a renewal on a replacement
+  basis (only the step from the drawn balance to the new limit is added, `graphs/cam.py`).
+  Booked covenants carry `effective_from` and are tested only on full periods from that date.
+- **FX only on the Portfolio page.** `app/services/fx.py` is the only FX table (illustrative).
+  At runtime only `services/portfolio.py` uses it; everything else keeps each account in its own
+  currency. The seed also reads it (`db/seed.py` `FX_PER_USD`) to turn each company's USD turnover
+  into its own currency, so changing a rate changes the seeded turnovers and breaks
+  `tests/test_seed_stability.py`'s hash.
+  Collateral haircuts (`services/collateral.py`) are illustrative too, and exposure means sanctioned
+  limits there and on the Portfolio page. LTV uses the whole exposure when any real-estate item
+  is tied to no facility.
+- **Seed stability.** `tests/test_seed_stability.py` hashes the seed rows that existed before the
+  banking-depth plants. A new plant runs after the other rows and draws no numbers from the
+  existing random generators (use its own, e.g. `Random('<key>:collateral')`); list new rows in
+  `ADDED` and changed fields in `PLANTED` there.
 - **Uploaded document text is untrusted data.** Extraction nodes get no write tools.
 - **Expiry looks at the document in force:** per type, the verified trade licence or CR
   certificate that expires last (`documents_in_force` in `app/services/ews_rules.py`, mirrored in
   SQL by the Accounts list; the deal checklist and credit memo use it too). The KYB check never
   verifies one on its own when it has no readable expiry date or one more than
   `KYB_MAX_VALIDITY_YEARS` ahead. A verified renewal clears `PENDING_RENEWAL` (never `FLAGGED`)
-  once neither type in force is within `EWS_DOC_EXPIRY_DAYS`.
+  once neither type in force is within `EWS_DOC_EXPIRY_DAYS`. Only an approved `CLEAR_KYB_FLAG`
+  clears `FLAGGED` (refused while an owner has a confirmed screening hit).
 - **No real outbound messages.** Approved emails go to the outbox as `SIMULATED`.
 - **Audit events are append-only** (a database trigger blocks UPDATE/DELETE). Write them through
   `app/services/audit.py`, which maintains the hash chain.
@@ -91,12 +173,17 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   `visible_accounts` / `visible_runs` in queries. Every new route that exposes account data needs
   one; `tests/test_access.py` fails until each method on a path with an id in it is listed there as
   reviewed (it reads the OpenAPI schema, so it can't see ids in a query or body, or routes hidden
-  from the schema). The account's RM may edit all its deals and work its tasks that have no
+  from the schema). The account's RM may edit all its deals (not the requested amount from `APPROVAL` on:
+  `deals.AMOUNT_LOCKED_STAGES`, 409) and work its tasks that have no
   assignee or whose assignee was an RM who no longer has the account (`passes_to_rm`); only the
   assignee or an admin may update any other task, even an inactive assignee's. A task from an
   approved `CREATE_TASK` goes only to someone who can hold the account (`can_hold`); the
   escalation's call task and the KYB follow-up go to the account's RM, credit tasks to the
   reviewer.
+- **Resolving a serious alert is credit-only.** `PATCH /api/ews/{id}` lets an RM mark any signal
+  Investigating and resolve a LOW or MEDIUM one, but resolving a HIGH or CRITICAL one
+  (`watchlist.SERIOUS`) needs `CREDIT_ROLES` (403 for an RM): open serious alerts gate the
+  watchlist decisions, so an RM must not clear them alone.
 - **RBAC on the server** via `Depends(require_roles(...))`. Frontend role checks are cosmetic only.
 - **Mock mode (`LLM_PROVIDER=mock`) runs the real graphs**, checkpointer and interrupts; only the LLM
   call is faked. Tests always use mock mode or test fakes (a scripted `LLMProvider`, a fake
@@ -285,7 +372,7 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   the pause there and raises `AgentPaused` (503 via the handler in `app/main.py`); never create an
   `AgentRun` any other way. A graph that starts child runs declares them
   (`@register_graph(..., starts=(...))`) so pausing a child blocks the parent too (the scan with
-  `ews_review`). Approving a paused agent's item is 409 (applying resumes the graph); rejecting
+  `ews_review` and `proposal`, which starts its watchlist proposals). Approving a paused agent's item is 409 (applying resumes the graph); rejecting
   always works. Pause and resume are admin-only and audited; `/api/info` reports the state
   (`agents.blocked` per agent) for the banner and start buttons, with the admin's free-text
   reason only for a signed-in caller (`OptionalUser`), since the route is public. A child run its
@@ -302,6 +389,14 @@ anything that needs 01-06's data goes before 07. A spec that pauses an agent lif
   Never hand-write duplicate types.
 - Thin route handlers; logic lives in `app/services/` and `app/agents/`.
 - Synthetic data only. No real names of banks, customers or people in seed data.
+
+## Banking-depth settings
+
+`SCREENING_MATCH_SCORE`, `CREDIT_REVIEW_INTERVAL_MONTHS`, `RENEWAL_WINDOW_DAYS`,
+`CREDIT_REVIEW_WINDOW_DAYS`, `PORTFOLIO_SEGMENT_LIMIT_PCT`, `PORTFOLIO_OBLIGOR_LIMIT_PCT`,
+`COLLATERAL_VALUATION_MAX_MONTHS`, `COVENANT_WAIVER_MAX_DAYS`, `WATCHLIST_PERSIST_DAYS`,
+`WATCHLIST_REVIEW_DAYS`, `WATCHLIST_REPROPOSE_DAYS` (defaults and meaning in `.env.example` and
+SPEC 8).
 
 ## Working rules
 

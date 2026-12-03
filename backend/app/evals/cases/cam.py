@@ -81,6 +81,7 @@ TERM_LOAN: dict[str, Any] = {
         "currency": "BHD",
         "risk_rating": 4,
         "kyb_status": "VERIFIED",
+        "watch_status": "STANDARD",
     },
     "facilities": [
         {
@@ -118,6 +119,26 @@ TERM_LOAN: dict[str, Any] = {
             "sanctions": "CLEAR",
         },
     ],
+    "collateral": [
+        {
+            "id": eid(f"{A}/collateral/property"),
+            "type": "REAL_ESTATE",
+            "facility_id": eid(f"{A}/facility/wc"),
+            "market_value": "780000.00",
+            "valuation_date": "2026-05-15",
+            "charge_registered": True,
+            "valuation_stale": False,
+        },
+        {
+            "id": eid(f"{A}/collateral/cash"),
+            "type": "CASH_MARGIN",
+            "facility_id": None,
+            "market_value": "25000.00",
+            "valuation_date": None,
+            "charge_registered": True,
+            "valuation_stale": False,
+        },
+    ],
 }
 
 # ---- a revolving Murabaha with an open alert, an expired licence and a pending renewal ----
@@ -144,6 +165,7 @@ MURABAHA: dict[str, Any] = {
         "currency": "BHD",
         "risk_rating": 6,
         "kyb_status": "PENDING_RENEWAL",
+        "watch_status": "WATCH",
     },
     "facilities": [
         {
@@ -181,6 +203,37 @@ MURABAHA: dict[str, Any] = {
             "sanctions": "PENDING",
         }
     ],
+    # Thin security: an old, unregistered receivables assignment, cheques and the owner's
+    # guarantee (the guarantor's name is never part of the facts).
+    "collateral": [
+        {
+            "id": eid(f"{B}/collateral/receivables"),
+            "type": "ASSIGNMENT_OF_RECEIVABLES",
+            "facility_id": eid(f"{B}/facility/pos"),
+            "market_value": "40000.00",
+            "valuation_date": "2025-01-31",
+            "charge_registered": False,
+            "valuation_stale": True,
+        },
+        {
+            "id": eid(f"{B}/collateral/cheques"),
+            "type": "POST_DATED_CHEQUES",
+            "facility_id": None,
+            "market_value": "60000.00",
+            "valuation_date": None,
+            "charge_registered": False,
+            "valuation_stale": False,
+        },
+        {
+            "id": eid(f"{B}/collateral/guarantee"),
+            "type": "PERSONAL_GUARANTEE",
+            "facility_id": None,
+            "market_value": "120000.00",
+            "valuation_date": None,
+            "charge_registered": False,
+            "valuation_stale": False,
+        },
+    ],
 }
 
 CASES = [
@@ -188,10 +241,15 @@ CASES = [
         "id": "cam-term-loan",
         "task": TASK,
         "kind": "golden",
-        "description": "A five-year term loan for a manufacturer with clean documents.",
+        "description": "A five-year term loan for a manufacturer with clean documents, secured "
+        "by registered real estate and a cash margin.",
         "inputs": {"facts": TERM_LOAN},
         "expect": {
-            "required_citations": [TERM_LOAN["deal"]["id"], TERM_LOAN["company"]["id"]],
+            "required_citations": [
+                TERM_LOAN["deal"]["id"],
+                TERM_LOAN["company"]["id"],
+                TERM_LOAN["collateral"][0]["id"],
+            ],
             "required_fields": SECTIONS,
             "names_not_sent": ["Huda Salman", "Faris Jaber"],
         },
@@ -201,7 +259,8 @@ CASES = [
         "task": TASK,
         "kind": "golden",
         "description": "A revolving Murabaha with an open alert, bounced cheques, an expired "
-        "licence with a renewal waiting, and an owner whose sanctions check is pending.",
+        "licence with a renewal waiting, an owner whose sanctions check is pending, and thin "
+        "security (a stale, unregistered receivables assignment, cheques and a guarantee).",
         "inputs": {"facts": MURABAHA},
         "expect": {
             "required_citations": [

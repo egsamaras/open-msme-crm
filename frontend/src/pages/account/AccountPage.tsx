@@ -2,12 +2,14 @@ import { ArrowLeft } from 'lucide-react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useAccount, useDocuments, useInteractions } from '@/api/queries'
 import { BriefingButton } from '@/components/BriefingPanel'
+import { SecurityPanel } from '@/components/SecurityPanel'
 import { Tabs } from '@/components/Tabs'
+import { WatchBadge } from '@/components/WatchlistPanel'
 import { Badge, ErrorState, Loading } from '@/components/ui'
 import { formatDate, formatMoney, titleCase } from '@/lib/format'
 import { DocumentsTab, EwsTab, FacilitiesTab, FinancialsTab, InteractionsTab, OverviewTab } from './sections'
 
-const TAB_KEYS = ['overview', 'facilities', 'financials', 'documents', 'interactions', 'ews'] as const
+const TAB_KEYS = ['overview', 'facilities', 'security', 'financials', 'documents', 'interactions', 'ews'] as const
 type TabKey = (typeof TAB_KEYS)[number]
 const isTab = (v: string | null): v is TabKey => TAB_KEYS.includes(v as TabKey)
 
@@ -44,7 +46,8 @@ export function AccountPage() {
           <Badge tone="neutral">{titleCase(a.tier)}</Badge>
           <Badge tone={a.risk_rating >= 7 ? 'bad' : a.risk_rating >= 5 ? 'warn' : 'good'}>Risk {a.risk_rating}/10</Badge>
           <Badge tone={KYB_TONE[a.kyb_status]}>KYB {titleCase(a.kyb_status).toLowerCase()}</Badge>
-          <BriefingButton companyId={a.id} companyName={a.trading_name ?? a.legal_name} />
+          <WatchBadge status={a.watch_status} />
+          <BriefingButton companyId={a.id} companyName={a.trading_name ?? a.legal_name} watch={a} />
         </div>
       </div>
       <dl className="mb-6 grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-4">
@@ -73,6 +76,7 @@ export function AccountPage() {
         tabs={[
           { key: 'overview', label: 'Overview' },
           { key: 'facilities', label: 'Facilities' },
+          { key: 'security', label: 'Security' },
           { key: 'financials', label: 'Financials' },
           { key: 'documents', label: 'Owners & documents', count: docs.data?.length },
           { key: 'interactions', label: 'Interactions', count: interactions.data?.length },
@@ -82,6 +86,7 @@ export function AccountPage() {
       <div role="tabpanel" className="pt-5">
         {tab === 'overview' && <OverviewTab account={a} />}
         {tab === 'facilities' && <FacilitiesTab account={a} />}
+        {tab === 'security' && <SecurityPanel companyId={a.id} />}
         {tab === 'financials' && <FinancialsTab account={a} />}
         {tab === 'documents' && <DocumentsTab account={a} />}
         {tab === 'interactions' && <InteractionsTab account={a} />}

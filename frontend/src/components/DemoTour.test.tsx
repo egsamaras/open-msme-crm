@@ -95,6 +95,11 @@ describe('DemoTour', () => {
     expect(await within(steps[2]!).findByText('As Layla Rahman, then Omar Faris.')).toBeInTheDocument()
     expect(within(steps[4]!).getByRole('button', { name: 'Then: Audit trail as Noura Saleh' })).toBeInTheDocument()
     expect(within(steps[0]!).getByRole('button', { name: 'Take me there: Run the portfolio scan, as Layla Rahman' })).toBeInTheDocument()
+    // Step 1 matches the seeded scan: six alerts on four companies, one email (Falcon Steel), a watchlist proposal.
+    expect(steps[0]).toHaveTextContent('Six alerts fire on four companies')
+    expect(steps[0]).toHaveTextContent('watchlist proposal for the credit officer')
+    expect(steps[0]).toHaveTextContent('the simulated email to Falcon Steel')
+    expect(steps[0]).not.toHaveTextContent(/anomalies|emails/)
   })
 
   it("takes the current persona straight to the right company's page", async () => {

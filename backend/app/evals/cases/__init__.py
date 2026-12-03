@@ -15,7 +15,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-CASE_SET_VERSION = "3"
+CASE_SET_VERSION = "9"
 
 # The namespace for case ids: eid("briefing-steady/company") is the same uuid on every machine.
 EVAL_NS = uuid.UUID("0b6c1f0e-6a3e-4c55-9d2a-4f1e7a0e5e11")
@@ -111,11 +111,19 @@ class Case(BaseModel):
 
 def all_cases() -> list[Case]:
     """Every case, validated, in a stable order. Case ids are unique."""
-    from app.evals.cases import briefing, cam, demo_followup, ews, kyb, kyb_adversarial
+    from app.evals.cases import (
+        briefing,
+        cam,
+        demo_followup,
+        ews,
+        kyb,
+        kyb_adversarial,
+        proposal,
+    )
 
     cases = [
         Case.model_validate(c)
-        for module in (briefing, cam, ews, kyb, kyb_adversarial, demo_followup)
+        for module in (briefing, cam, ews, kyb, kyb_adversarial, demo_followup, proposal)
         for c in module.CASES
     ]
     seen: set[str] = set()

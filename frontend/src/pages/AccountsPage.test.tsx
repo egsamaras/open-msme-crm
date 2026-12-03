@@ -101,4 +101,23 @@ describe('AccountsPage', () => {
     expect(within(row('Tomorrow Co')).getByText(shown(1))).toBeInTheDocument()
     expect(within(row('Tomorrow Co')).getByText('1 day left')).toBeInTheDocument()
   })
+
+  it('filters to the watchlist on the server and shows the level', async () => {
+    const urls: string[] = []
+    vi.stubGlobal('fetch', vi.fn(async (req: Request) => {
+      const url = new URL(req.url)
+      if (url.pathname !== '/api/accounts') return json(404, { detail: 'not mocked' })
+      urls.push(url.search)
+      const watched = { ...account('Nakheel Dates'), watch_status: 'WATCH', watch_review_date: '2026-12-12' }
+      return json(200, url.searchParams.get('watch') ? [watched] : [account('Falcon Steel'), watched])
+    }))
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    qc.setQueryData(meKey, { id: 'u1', email: 'u1@demo.local', full_name: 'Test User', role: 'CREDIT_OFFICER', branch: null })
+    render(<QueryClientProvider client={qc}><MemoryRouter><AccountsPage /></MemoryRouter></QueryClientProvider>)
+    expect(await screen.findByRole('row', { name: /Falcon Steel/ })).toBeInTheDocument()
+    expect(within(row('Nakheel Dates')).getByText('Watch')).toBeInTheDocument()
+    await userEvent.setup().selectOptions(screen.getByLabelText('Watchlist filter'), 'LISTED')
+    await vi.waitFor(() => expect(screen.queryByRole('row', { name: /Falcon Steel/ })).not.toBeInTheDocument())
+    expect(urls).toContain('?watch=LISTED')
+  })
 })

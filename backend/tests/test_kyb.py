@@ -1,5 +1,6 @@
 """Phase 4, graph 2: KYB document intake, untrusted text, compliance four-eyes."""
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
@@ -9,6 +10,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import delete, func, select
+from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -25,7 +27,7 @@ from app.models import (
 )
 from app.models.base import utcnow
 from app.models.enums import DocumentType, EwsStatus, EwsTrigger, KybStatus, VerificationStatus
-from app.services import audit
+from app.services import audit, locks
 from app.services.ews_rules import renewal_complete
 from app.services.kyb import ExtractedFields, ExtractedOwner, reconcile, text_from_upload, validate
 from tests.conftest import assert_guards_passed, login
@@ -262,6 +264,17 @@ async def test_seeded_ubo_mismatch_proposes_a_register_update_for_compliance(
     assert ubo["has_text"] is True and ubo["check_run_status"] == "AWAITING_APPROVAL"
 
     await login(client, "compliance@demo.local")
+    # The register takes the declared percentages: an edited one (here taking an owner below the
+    # UBO threshold, a figure in no document) is refused; a reviewer who disagrees rejects.
+    payload = item["proposed_payload"]
+    lowered = [
+        {**o, "ownership_pct": "5.00"} if i == 0 else o for i, o in enumerate(payload["owners"])
+    ]
+    r = await client.post(
+        f"/api/approvals/{item['id']}/resolve",
+        json={"decision": "APPROVE", "payload": {**payload, "owners": lowered}},
+    )
+    assert r.status_code == 422 and r.json()["detail"] == "You can't change owners"
     r = await client.post(f"/api/approvals/{item['id']}/resolve", json={"decision": "APPROVE"})
     assert r.status_code == 200, r.text
     assert r.json()["run"]["status"] == "COMPLETED"
@@ -404,7 +417,7 @@ async def test_a_licence_dated_implausibly_far_ahead_waits_for_compliance(
         scan = await _run(client, (await client.post("/api/agents/ews-scan")).json()["id"])
         reviews = scan["result"]["reviews"]
         found = next(e for e in scan["trace"] if e.get("name") == "scan_portfolio")["output"]
-        assert found[str(PEARL)] == ["DOC_EXPIRY"]
+        assert found[str(PEARL)] == ["DOC_EXPIRY", "COVENANT_BREACH"]  # the breach is planted
         alert = await session.scalar(
             select(EarlyWarningSignal.metrics).where(
                 EarlyWarningSignal.company_id == PEARL,
@@ -562,6 +575,47 @@ async def test_a_verified_renewal_clears_pending_renewal(
             "to": "VERIFIED",
         }
         assert (await audit.verify_chain(session)).ok
+    finally:
+        await session.rollback()
+        await _remove_renewal(session, run)
+        await _set_pearl(session, KybStatus.PENDING_RENEWAL)
+
+
+async def test_a_verified_renewal_locks_the_company_before_the_audit_lock(
+    client: AsyncClient, session: AsyncSession
+) -> None:
+    """Clearing PENDING_RENEWAL writes the company row, so mark_verified locks it before its
+    first audit record, like every other company writer (`app/services/locks.py`). A writer
+    holding the row (a booking or a watchlist review, say) can then still take the audit lock
+    while the check waits for the row; in the reverse order the two would deadlock."""
+    run: dict[str, Any] | None = None
+    try:
+        company = await session.get(Company, PEARL)
+        assert company is not None and company.kyb_status == KybStatus.PENDING_RENEWAL
+        expiry = utcnow().date() + timedelta(days=400)
+        text = (
+            f"TRADE LICENCE\nLegal name: {company.legal_name}\nCR number: {company.cr_number}\n"
+            f"Expiry date: {expiry.isoformat()}\n"
+        )
+        await login(client, "rm@demo.local")
+        # The other writer's row lock.
+        assert await locks.lock_company(session, PEARL) is not None
+        upload = asyncio.create_task(_upload(client, PEARL, "TRADE_LICENSE", text, RENEWAL_NAME))
+        await asyncio.sleep(1.0)
+        assert not upload.done()  # the check is waiting for the company row
+        # The other writer's audit record: the check must not be holding the audit lock.
+        await session.execute(sa_text("SET LOCAL lock_timeout = '3s'"))
+        await session.execute(sa_text("SELECT pg_advisory_xact_lock(:k)"), {"k": audit._LOCK_KEY})
+        await session.commit()
+        r = await asyncio.wait_for(upload, timeout=20)
+        assert r.status_code == 202, r.text
+        run = await _run(client, r.json()["id"])
+        assert run["status"] == "COMPLETED" and run["result"]["outcome"] == "verified"
+        marked = next(e for e in run["trace"] if e.get("name") == "mark_verified")
+        assert marked["output"]["kyb_status"] == {"from": "PENDING_RENEWAL", "to": "VERIFIED"}
+        session.expire_all()
+        company = await session.get(Company, PEARL)
+        assert company is not None and company.kyb_status == KybStatus.VERIFIED
     finally:
         await session.rollback()
         await _remove_renewal(session, run)

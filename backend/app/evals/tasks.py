@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 import app.agents.graphs  # noqa: F401  (registers every agent card)
 from app.agents.context import LLMCall
-from app.agents.graphs import briefing, cam, demo_followup, ews, kyb
+from app.agents.graphs import briefing, cam, demo_followup, ews, kyb, proposal
 
 CallBuilder = Callable[[dict[str, Any]], LLMCall[Any]]
 
@@ -45,6 +45,10 @@ def _demo(inputs: dict[str, Any]) -> LLMCall[demo_followup.FollowUpDraft]:
     return demo_followup.draft_call(inputs["facts"])
 
 
+def _proposal(inputs: dict[str, Any]) -> LLMCall[proposal.ProposalRationale]:
+    return proposal.rationale_call(inputs["evidence"])
+
+
 # Every LLM task the agents run, with its builder and the agent whose card lists it.
 BUILDERS: dict[str, tuple[str, CallBuilder]] = {
     briefing.TASK: (briefing.AGENT, _briefing),
@@ -53,6 +57,7 @@ BUILDERS: dict[str, tuple[str, CallBuilder]] = {
     f"{ews.REVIEW}.draft": (ews.REVIEW, _draft),
     kyb.TASK: (kyb.AGENT, _kyb),
     demo_followup.TASK: (demo_followup.AGENT, _demo),
+    proposal.TASK: (proposal.AGENT, _proposal),
 }
 
 

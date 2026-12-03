@@ -76,11 +76,39 @@ class Settings(BaseSettings):
     default_currency: str = "BHD"
     ubo_threshold_pct: Decimal = Decimal("25")
     kyb_max_validity_years: int = 5
+    # Owner screening against the fictional test list: a name scoring this or more (0 to 100)
+    # is a possible match for compliance to resolve.
+    screening_match_score: Decimal = Field(default=Decimal("85"), gt=0, le=100)
+    # Booking a facility sets the account's next credit review this many months ahead (never
+    # later than a review already due).
+    credit_review_interval_months: int = Field(default=12, ge=1, le=60)
+    # Reviews and renewals due (SPEC 5): a facility maturing within this many days, overdue
+    # included, and an annual credit review falling within this many days.
+    renewal_window_days: int = Field(default=90, ge=1, le=730)
+    credit_review_window_days: int = Field(default=60, ge=1, le=365)
+    # Portfolio view (SPEC 5): an industry, country or product above this share of the sanctioned
+    # limits you can see is flagged, and so is a single account above the obligor share.
+    # Descriptive reference levels only; nothing is blocked by them.
+    portfolio_segment_limit_pct: Decimal = Field(default=Decimal("25"), gt=0, le=100)
+    portfolio_obligor_limit_pct: Decimal = Field(default=Decimal("10"), gt=0, le=100)
 
     ews_balance_drop_pct: Decimal = Decimal("25")
     ews_utilization_pct: Decimal = Decimal("90")
     ews_utilization_days: int = 30
     ews_doc_expiry_days: int = 30
+    # VALUATION_STALE: a real-estate or receivables valuation older than this many months alerts
+    # (MEDIUM; HIGH past twice this); an undated one alerts too.
+    collateral_valuation_max_months: int = Field(default=12, ge=1, le=120)
+    # A covenant waiver may run at most this many days from the day it is asked for.
+    covenant_waiver_max_days: int = Field(default=180, ge=1, le=730)
+    # Watchlist (SPEC 4.2, graph 3): a HIGH or CRITICAL alert open this long is a reason to propose
+    # the watchlist; the scan sets an entry's first review this many days after the day it
+    # proposes it (not the day it is approved: an entry whose date has passed while it waited
+    # can't be approved until the reviewer moves the date on); the scan does not propose the same
+    # account and level again within this many days.
+    watchlist_persist_days: int = Field(default=30, ge=1, le=365)
+    watchlist_review_days: int = Field(default=30, ge=1, le=365)
+    watchlist_repropose_days: int = Field(default=30, ge=1, le=365)
 
     seed_password: str = "demo1234"
 

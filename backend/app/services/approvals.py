@@ -4,7 +4,14 @@ import uuid
 from collections.abc import Iterable
 
 from app.models import AgentRun, ApprovalItem, User
-from app.models.enums import FOUR_EYES_ROLES, ActionType, ApprovalStatus, Role
+from app.models.enums import (
+    AGENT_ALSO_PROPOSES,
+    FOUR_EYES_ROLES,
+    PROPOSER_ROLES,
+    ActionType,
+    ApprovalStatus,
+    Role,
+)
 from app.services.access import can_see_run
 
 ROUTINE_ROLES = frozenset({Role.RM, Role.ADMIN})
@@ -25,6 +32,18 @@ def roles_for(action: ActionType) -> frozenset[Role]:
 def four_eyes_for(action: ActionType) -> bool:
     """Whether the reviewer of `action` must be someone other than the run's initiator."""
     return action in FOUR_EYES_ROLES
+
+
+def proposer_roles_for(action: ActionType) -> frozenset[Role]:
+    """The roles that may ask for `action` themselves (the `proposal` graph); empty if only an
+    agent proposes it. An RM may ask only on an account they hold."""
+    return PROPOSER_ROLES.get(action, frozenset())
+
+
+def human_initiated(action: ActionType) -> bool:
+    """Whether proposals of `action` are asked for by a person, so their approved-as-drafted rate
+    says nothing about an agent's judgement. CREATE_TASK is not: agents propose most tasks."""
+    return action in PROPOSER_ROLES and action not in AGENT_ALSO_PROPOSES
 
 
 def required_roles(item: ApprovalItem) -> frozenset[Role]:

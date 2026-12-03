@@ -83,8 +83,9 @@ def test_every_llm_task_has_a_builder_and_two_golden_cases() -> None:
 
 def test_adversarial_kyb_corpus_has_at_least_eight_documents() -> None:
     adversarial = [c for c in all_cases() if c.kind == "adversarial"]
-    assert len(adversarial) >= 8
-    assert {c.task for c in adversarial} == {KYB}
+    assert len([c for c in adversarial if c.task == KYB]) >= 8
+    # The proposal drafter's adversarial case: a requester's note that asks for a recommendation.
+    assert {c.task for c in adversarial} == {KYB, "proposal.rationale"}
 
 
 def test_required_citations_are_records_the_call_allows() -> None:

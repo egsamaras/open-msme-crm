@@ -28,13 +28,14 @@ const TOUR: Step[] = [
   {
     key: 'scan_run',
     title: 'Run the portfolio scan',
-    detail: "Press Run portfolio scan. Four planted anomalies fire; each company's review streams in and waits in Approvals. Approve or edit the simulated emails.",
+    detail:
+      "Press Run portfolio scan. Six alerts fire on four companies; each company's review streams in and waits in Approvals, with a watchlist proposal for the credit officer. Approve or edit the simulated email to Falcon Steel.",
     legs: [{ who: 'rm', label: 'Command centre', target: { path: '/' } }],
   },
   {
     key: 'escalations_resolved',
     title: 'Approve the escalations',
-    detail: 'Approve the escalations for Dunes Freight and Oasis Clinics. The alerts move to "investigating" and both of you get tasks.',
+    detail: 'Approve the escalations for Dunes Freight, Oasis Clinics and Pearl Bay Foods. The alerts move to "investigating" and both of you get tasks.',
     legs: [{ who: 'credit', label: 'Approvals', target: { path: '/approvals' } }],
   },
   {

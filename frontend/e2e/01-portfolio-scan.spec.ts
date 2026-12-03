@@ -6,16 +6,22 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   await goTo(page, 'Risk radar')
   await expect(page.getByText('No open alerts')).toBeVisible()
 
-  // The scan: fixed rules, then one review per flagged company, each waiting for approval.
+  // The scan: fixed rules, then one review per flagged company, each waiting for approval, and a
+  // watchlist proposal for Pearl Bay (its covenant breached the latest test).
   await page.getByRole('button', { name: 'Run portfolio scan' }).click()
-  await expect(page.getByText('4 alerts across your accounts, 4 new.')).toBeVisible()
-  const reviews = page.getByRole('listitem').filter({ hasText: 'Waiting for approval' })
-  await expect(reviews).toHaveCount(4)
+  await expect(page.getByText('6 alerts across your accounts, 6 new.')).toBeVisible()
+  const waiting = page.getByRole('listitem').filter({ hasText: 'Waiting for approval' })
+  await expect(waiting.filter({ hasText: 'Review' })).toHaveCount(4)
+  await expect(waiting.filter({ hasText: 'Watchlist proposal' })).toHaveCount(1)
+  await expect(page.getByText('1 watchlist proposal for a credit officer to approve.')).toBeVisible()
 
   // The alert table fills in, most severe first, with the values that fired.
   const rows = page.getByRole('row')
   await expect(rows.filter({ hasText: 'Dunes Freight' })).toContainText('Cash-flow drop')
-  await expect(rows.filter({ hasText: 'Falcon Steel' })).toContainText('above 90% for 35 days')
+  const falcon = rows.filter({ hasText: 'Falcon Steel' })
+  await expect(falcon.filter({ hasText: 'Utilisation spike' })).toContainText('above 90% for 35 days')
+  // Falcon's property was valued 20 months ago: a second alert, in the same review.
+  await expect(falcon.filter({ hasText: 'Valuation out of date' })).toContainText('Real estate last valued')
   await expect(rows.nth(1)).toContainText('High')
 
   // RM edits and approves the simulated email to Falcon Steel.
@@ -56,8 +62,10 @@ test('scan the portfolio, approve outreach and an escalation, resolve an alert',
   await expect(outbox.getByRole('button', { name: 'Quick catch-up this week?' })).toHaveAttribute('aria-expanded', 'true')
   await expect(outbox.getByText('SIMULATED', { exact: true })).toBeVisible()
 
-  // Back on the radar: Dunes is under investigation; resolve Oasis with a note.
+  // Back on the radar: Dunes is under investigation; resolve Oasis with a note. A high alert is
+  // resolved by a credit officer, not the RM (still Omar Faris since the hand-off).
   await goTo(page, 'Risk radar')
+  await expect(page.getByText('Omar Faris', { exact: true }).first()).toBeVisible()
   await expect(rows.filter({ hasText: 'Dunes Freight' })).toContainText('Investigating')
   const oasis = rows.filter({ hasText: 'Oasis Clinics' })
   await oasis.getByRole('button', { name: 'Resolve…' }).click()

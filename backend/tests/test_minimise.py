@@ -108,6 +108,7 @@ def test_every_llm_task_has_a_data_policy_and_the_exemptions_are_kyb_and_the_dem
         DRAFT,
         cam.TASK,
         briefing.TASK,
+        "proposal.rationale",
     }
     exempt = policies[kyb.TASK]
     assert (

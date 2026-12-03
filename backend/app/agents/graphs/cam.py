@@ -1,6 +1,7 @@
 """Graph 4: credit appraisal memo (CAM) drafting (SPEC 4.2).
 
-    gather_deal_and_exposure -> calculate_ratios (deterministic, incl. pro-forma DSCR)
+    gather_deal_and_exposure -> calculate_ratios (deterministic, incl. pro-forma DSCR,
+      security coverage and LTV)
       -> fetch_benchmarks (static table) -> draft_cam_sections (LLM, cited)
       -> propose_cam_submission -> await_cam_submission -> apply_cam_submission
 
@@ -27,6 +28,7 @@ from app.core.config import get_settings
 from app.db.session import get_sessionmaker
 from app.models import (
     BeneficialOwner,
+    Collateral,
     Company,
     Deal,
     Document,
@@ -38,12 +40,15 @@ from app.models.base import utcnow
 from app.models.enums import (
     PRODUCT_LABEL,
     ActionType,
+    CollateralStatus,
+    CollateralType,
     EwsStatus,
     PeriodType,
     Product,
     Role,
 )
 from app.services import benchmarks
+from app.services import collateral as security
 from app.services import financial_math as fm
 from app.services.pipeline import build_checklist
 from app.services.wording import count
@@ -136,7 +141,18 @@ async def gather_deal_and_exposure(state: State) -> State:
                 select(BeneficialOwner).where(BeneficialOwner.company_id == company.id)
             )
         )
-    threshold = get_settings().ubo_threshold_pct
+        collaterals = list(
+            await session.scalars(
+                select(Collateral)
+                .where(
+                    Collateral.company_id == company.id,
+                    Collateral.status == CollateralStatus.ACTIVE,
+                )
+                .order_by(Collateral.created_at, Collateral.id)
+            )
+        )
+    settings = get_settings()
+    threshold = settings.ubo_threshold_pct
     facts = {
         "deal": {
             "id": str(deal.id),
@@ -144,6 +160,8 @@ async def gather_deal_and_exposure(state: State) -> State:
             "product": deal.product.value,
             "requested_amount": str(deal.requested_amount),
             "stage": deal.stage.value,
+            # A renewal deal replaces this facility rather than adding one (`compute_ratios`).
+            "renews_facility_id": _s_id(deal.renews_facility_id),
         },
         "company": {
             "id": str(company.id),
@@ -156,6 +174,7 @@ async def gather_deal_and_exposure(state: State) -> State:
             "currency": company.currency,
             "risk_rating": company.risk_rating,
             "kyb_status": company.kyb_status.value,
+            "watch_status": company.watch_status.value,
         },
         "facilities": [
             {
@@ -218,6 +237,22 @@ async def gather_deal_and_exposure(state: State) -> State:
             }
             for o in owners
         ],
+        # Active security. Guarantor names and descriptions are free text and never sent.
+        "collateral": [
+            {
+                "id": str(c.id),
+                "type": c.collateral_type.value,
+                "facility_id": _s_id(c.facility_id),
+                "market_value": str(c.market_value),
+                "valuation_date": c.valuation_date.isoformat() if c.valuation_date else None,
+                "charge_registered": c.charge_registered,
+                "valuation_stale": security.stale_level(
+                    c, today, settings.collateral_valuation_max_months
+                )
+                is not None,
+            }
+            for c in collaterals
+        ],
     }
     ctx.tool("gather_deal_and_exposure", {"deal_id": state["deal_id"]}, facts)
     return {"facts": facts}
@@ -245,8 +280,20 @@ def compute_ratios(facts: dict[str, Any]) -> dict[str, Any]:
 
     funded = product not in NON_FUNDED
     rate, tenor = TERMS.get(product, (Decimal(0), None))
-    new_ds = fm.monthly_debt_service(amount, rate, tenor) if funded else Decimal("0.00")
-    pf_debt = d["total_debt"] + (amount if funded else Decimal(0))
+    renewed = renewed_facility(facts)
+    if renewed is None:
+        added = amount if funded else Decimal(0)
+        new_ds = fm.monthly_debt_service(amount, rate, tenor) if funded else Decimal("0.00")
+    else:
+        # A renewal replaces a facility already in the figures: its drawn balance is in total
+        # debt and its service in the snapshot's interest and principal. Only the step from the
+        # drawn balance to the renewed limit (drawn in full, as for a new facility) is added; a
+        # lower limit counts as a paydown of debt but takes no service off.
+        added = amount - Decimal(renewed["utilized"]) if funded else Decimal(0)
+        new_ds = (
+            fm.monthly_debt_service(added, rate, tenor) if funded and added > 0 else Decimal("0.00")
+        )
+    pf_debt = d["total_debt"] + added
     today_ratios = {
         "dscr": fm.dscr(avg_ebitda, d["interest_expense"], d["principal_repayment"]),
         "debt_to_ebitda": fm.debt_to_ebitda(d["total_debt"], annual_ebitda),
@@ -262,6 +309,13 @@ def compute_ratios(facts: dict[str, Any]) -> dict[str, Any]:
     total_limit = sum((Decimal(f["limit"]) for f in facts["facilities"]), Decimal(0))
     total_used = sum((Decimal(f["utilized"]) for f in facts["facilities"]), Decimal(0))
     grade = fm.indicative_risk_grade(pro_forma["dscr"], pro_forma["debt_to_ebitda"], current_ratio)
+    # Security covers every limit at 100%, funded or not (as for the existing limits), so a new
+    # non-funded line counts in full here though it adds no debt or debt service above.
+    cover = security_figures(
+        facts,
+        amount,
+        replaces=uuid.UUID(renewed["id"]) if renewed is not None else None,
+    )
     ratios = {
         "annualised_revenue": str(annual_revenue.quantize(Decimal("0.01"))),
         "annualised_ebitda": str(annual_ebitda.quantize(Decimal("0.01"))),
@@ -273,6 +327,11 @@ def compute_ratios(facts: dict[str, Any]) -> dict[str, Any]:
         "current_ratio": _s(current_ratio),
         "existing_utilization_pct": _s(fm.utilization_pct(total_used, total_limit)),
         "new_monthly_debt_service": str(new_ds),
+        "security_coverage_pct": cover["coverage_pct"],
+        "tangible_coverage_pct": cover["tangible_coverage_pct"],
+        "pro_forma_coverage_pct": cover["pro_forma_coverage_pct"],
+        "ltv_pct": cover["ltv_pct"],
+        "pro_forma_ltv_pct": cover["pro_forma_ltv_pct"],
         "risk_grade": str(grade),
     }
     assumptions = {
@@ -286,8 +345,80 @@ def compute_ratios(facts: dict[str, Any]) -> dict[str, Any]:
         ),
         "ebitda_basis": f"average of the last {len(snaps)} monthly snapshots",
         "grade_method": "scorecard on pro-forma DSCR, pro-forma debt/EBITDA and current ratio",
+        "security_basis": (
+            "lendable value after illustrative haircuts over sanctioned limits; the grade "
+            "does not use it"
+        ),
     }
-    return {"ratios": ratios, "assumptions": assumptions, "risk_grade": grade}
+    if renewed is not None:
+        assumptions["renewal_basis"] = (
+            "renewal of an existing facility: the requested limit replaces it in the exposure; "
+            "only the increase over its drawn balance is added to debt and debt service, whose "
+            "current service is already in the financials"
+        )
+    return {
+        "ratios": ratios,
+        "assumptions": assumptions,
+        "risk_grade": grade,
+        "security": cover,
+    }
+
+
+def renewed_facility(facts: dict[str, Any]) -> dict[str, Any] | None:
+    """The facility a renewal deal renews, from `facts`; None for a new facility (or if the
+    renewed facility is no longer on the account)."""
+    renews = facts["deal"].get("renews_facility_id")
+    if not renews:
+        return None
+    return next((f for f in facts["facilities"] if f["id"] == renews), None)
+
+
+def security_figures(
+    facts: dict[str, Any], new_exposure: Decimal, replaces: uuid.UUID | None = None
+) -> dict[str, Any]:
+    """Pure: coverage and LTV of the active collateral in `facts` against the facility limits,
+    and with `new_exposure` (the requested amount, non-funded lines included) added; for a renewal,
+    `replaces` names the renewed facility, whose limit the requested amount takes the place of.
+    Figures come from `services/collateral.py`; the grade never uses them."""
+    items = [
+        security.Item(
+            id=uuid.UUID(c["id"]),
+            facility_id=uuid.UUID(c["facility_id"]) if c["facility_id"] else None,
+            collateral_type=CollateralType(c["type"]),
+            market_value=Decimal(c["market_value"]),
+            valuation_date=None,  # staleness was judged when gathered (`valuation_stale`)
+        )
+        for c in facts["collateral"]
+    ]
+    limits = {uuid.UUID(f["id"]): Decimal(f["limit"]) for f in facts["facilities"]}
+    out = security.summary(items, limits, requested=new_exposure, replaces=replaces)
+    return {
+        "exposure": str(out.exposure),
+        "items": [
+            {
+                "id": c["id"],
+                "type": c["type"],
+                "haircut_pct": str(security.haircut(CollateralType(c["type"]))),
+                "lendable_value": str(out.lendable[uuid.UUID(c["id"])]),
+                "valuation_date": c["valuation_date"],
+                "charge_registered": c["charge_registered"],
+                "valuation_stale": c["valuation_stale"],
+            }
+            for c in facts["collateral"]
+        ],
+        "coverage_pct": _s(out.coverage_pct),
+        "tangible_coverage_pct": _s(out.tangible_coverage_pct),
+        "pro_forma_coverage_pct": _s(out.pro_forma_coverage_pct),
+        "ltv_pct": _s(out.ltv_pct),
+        "pro_forma_ltv_pct": _s(out.pro_forma_ltv_pct),
+        "stale_valuations": sum(1 for c in facts["collateral"] if c["valuation_stale"]),
+        "unregistered_charges": sum(
+            1
+            for c in facts["collateral"]
+            if not c["charge_registered"] and CollateralType(c["type"]) in security.REGISTRABLE
+        ),
+        "haircut_source": security.HAIRCUT_SOURCE,
+    }
 
 
 async def calculate_ratios(state: State) -> State:
@@ -337,6 +468,7 @@ minimise.register(
                     "currency",
                     "risk_rating",
                     "kyb_status",
+                    "watch_status",
                 )
             ),
             "facilities",
@@ -344,6 +476,18 @@ minimise.register(
             "open_signals",
             "documents",
             *(f"owners[].{k}" for k in ("name", "ownership_pct", "is_ubo", "pep", "sanctions")),
+            *(
+                f"collateral[].{k}"
+                for k in (
+                    "id",
+                    "type",
+                    "facility_id",
+                    "market_value",
+                    "valuation_date",
+                    "charge_registered",
+                    "valuation_stale",
+                )
+            ),
             "calculated",
             "benchmark",
         ),
@@ -355,7 +499,7 @@ minimise.register(
 
 def _allowed(facts: dict[str, Any]) -> set[uuid.UUID]:
     ids = {uuid.UUID(facts["deal"]["id"]), uuid.UUID(facts["company"]["id"])}
-    for key in ("facilities", "snapshots", "open_signals", "documents"):
+    for key in ("facilities", "snapshots", "open_signals", "documents", "collateral"):
         ids.update(uuid.UUID(x["id"]) for x in facts[key] if x.get("id"))
     ids.update(uuid.UUID(x["newer_upload"]["id"]) for x in facts["documents"] if x["newer_upload"])
     return ids
@@ -410,6 +554,9 @@ def propose_submission(state: dict[str, Any]) -> Proposal:
             "risk_grade": r["risk_grade"],
             "ratios": ratios,
             "assumptions": r["assumptions"],
+            # What the ratios and grade were worked out on; approval and the applier check the
+            # deal still asks for it.
+            "requested_amount": state["facts"]["deal"]["requested_amount"],
             "rationale": (
                 f"Indicative grade {r['risk_grade']}/10 from the scorecard: pro-forma DSCR "
                 f"{ratios['dscr_pro_forma'] or 'n/a'}, pro-forma debt/EBITDA "
@@ -472,6 +619,34 @@ def _m(v: str) -> str:
     return f"{Decimal(v):,.2f}"
 
 
+_SECURITY_LABEL = {
+    CollateralType.REAL_ESTATE: "real estate",
+    CollateralType.CASH_MARGIN: "cash margin",
+    CollateralType.ASSIGNMENT_OF_RECEIVABLES: "assignment of receivables",
+    CollateralType.PERSONAL_GUARANTEE: "personal guarantee",
+    CollateralType.CORPORATE_GUARANTEE: "corporate guarantee",
+    CollateralType.POST_DATED_CHEQUES: "post-dated cheques",
+}
+
+
+def _security_line(sec: dict[str, Any], cur: str) -> str:
+    if not sec["items"]:
+        return "No security is recorded on file."
+    kinds = sorted({_SECURITY_LABEL[CollateralType(i["type"])] for i in sec["items"]})
+    line = (
+        f"Security on file: {', '.join(kinds)}. After the bank's illustrative haircuts it covers "
+        f"{_n(sec['coverage_pct'], '%')} of current limits of {cur} {_m(sec['exposure'])} and "
+        f"{_n(sec['pro_forma_coverage_pct'], '%')} with this facility; tangible cover "
+        f"{_n(sec['tangible_coverage_pct'], '%')}."
+    )
+    if sec["ltv_pct"] is not None:
+        line += f" Loan to value on the real estate is {sec['ltv_pct']}% on current limits"
+        if sec.get("pro_forma_ltv_pct") is not None:
+            line += f" and {sec['pro_forma_ltv_pct']}% with this facility"
+        line += "."
+    return line
+
+
 @mock_handler(TASK)
 def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
     c, d, r, b = ctx["company"], ctx["deal"], ctx["calculated"]["ratios"], ctx["benchmark"]
@@ -512,12 +687,26 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
         risks.append(
             f"{count(int(latest['bounced_cheques']), 'bounced cheque')} in the latest month"
         )
+    watch = c.get("watch_status", "STANDARD")
+    if watch != "STANDARD":
+        risks.append(f"the account is on the credit watchlist ({watch.lower()})")
+    sec = ctx["calculated"]["security"]
+    if sec["pro_forma_coverage_pct"] is not None and Decimal(sec["pro_forma_coverage_pct"]) < 100:
+        risks.append(
+            f"security covers {sec['pro_forma_coverage_pct']}% of the exposure with this "
+            "facility, short of full cover"
+        )
+    if sec["stale_valuations"]:
+        risks.append(f"{count(sec['stale_valuations'], 'collateral valuation')} out of date")
+    if sec["unregistered_charges"]:
+        risks.append(f"{count(sec['unregistered_charges'], 'charge')} not yet registered")
     if not risks:
         risks.append("no open alerts or document gaps on file")
     cites = [uuid.UUID(d["id"]), uuid.UUID(c["id"])] + [
         uuid.UUID(s["id"]) for s in ctx["snapshots"]
     ]
     cites += [uuid.UUID(f["id"]) for f in ctx["facilities"]] + [uuid.UUID(s["id"]) for s in signals]
+    cites += [uuid.UUID(x["id"]) for x in ctx["collateral"]]
     amount = _m(d["requested_amount"])
     new_ds = _m(r["new_monthly_debt_service"])
     return CamDraft(
@@ -544,7 +733,8 @@ def _mock_sections(ctx: dict[str, Any]) -> CamDraft:
         facility_structure=(
             f"{product[:1].upper()}{product[1:]} of {cur} {amount} at an assumed "
             f"{a['rate_pct']}% ({a['repayment']}), adding {cur} {new_ds} "
-            "of monthly debt service. Pricing, tenor and security to be confirmed by credit."
+            f"of monthly debt service. {_security_line(sec, cur)} Pricing, tenor and security "
+            "to be confirmed by credit."
         ),
         risks_and_mitigants=(
             "Risks: " + "; ".join(risks) + ". Mitigants to consider: covenant on minimum DSCR, "

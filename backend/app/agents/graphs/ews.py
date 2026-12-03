@@ -4,6 +4,8 @@ Parent graph `ews_scan`:
     scan_portfolio (deterministic rules) -> create_ews_records -> fan_out
 `fan_out` creates one child run per company with NEW signals, or with refreshed ones that are OPEN,
 HIGH or CRITICAL and were never escalated (`raised_to_high`); `drive_scan` then runs each child.
+`fan_out` also starts a `proposal` run (PLACE_ON_WATCHLIST) for each scanned account the
+watchlist rule picks (`app/services/watchlist.py`); `drive_scan` runs those after the reviews.
 Children run after the parent finishes, as their own threads, so each pauses and resumes on its
 own approval.
 
@@ -15,12 +17,13 @@ Child graph `ews_review`, one per flagged company:
 """
 
 import uuid
+from datetime import timedelta
 from decimal import Decimal
 from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
-from sqlalchemy import exists, select, text
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import minimise, prompts, runtime
@@ -31,23 +34,34 @@ from app.agents.llm import mock_handler
 from app.agents.runtime import register_graph
 from app.core.config import get_settings
 from app.db.session import get_sessionmaker
-from app.models import AgentRun, ApprovalItem, Company, Contact, EarlyWarningSignal, User
+from app.models import (
+    AgentRun,
+    ApprovalItem,
+    Company,
+    Contact,
+    EarlyWarningSignal,
+    Facility,
+    User,
+)
 from app.models.base import utcnow
 from app.models.enums import (
     ActionType,
+    CovenantTestStatus,
     DocumentType,
     EwsStatus,
     EwsTrigger,
     Role,
     Severity,
 )
-from app.services import audit
+from app.schemas.agents import WatchlistIn
+from app.services import audit, covenants, proposals, watchlist
 from app.services.access import can_see
 from app.services.ews_rules import documents_in_force, evaluate, load_inputs, worst
 from app.services.wording import count
 
 SCAN = "ews_scan"
 REVIEW = "ews_review"
+WATCH_AGENT = proposals.AGENT  # watchlist entries are proposals (`app/agents/graphs/proposal.py`)
 _NS = uuid.UUID("5d0c7a52-3f0e-4b51-8f6a-0c2b9a7e1d34")
 
 ESCALATE = {Severity.HIGH.value, Severity.CRITICAL.value}
@@ -57,7 +71,8 @@ TRIGGER_TEXT = {
     EwsTrigger.UTILIZATION_SPIKE: "working-capital line has stayed close to its limit",
     EwsTrigger.BOUNCED_CHEQUES: "cheques bounced last month",
     EwsTrigger.DOC_EXPIRY: "a licence or CR certificate is expiring or has expired",
-    EwsTrigger.COVENANT_BREACH: "a facility covenant failed on the latest figures",
+    EwsTrigger.COVENANT_BREACH: "a facility covenant failed its latest test",
+    EwsTrigger.VALUATION_STALE: "a collateral valuation is out of date",
 }
 
 
@@ -70,6 +85,9 @@ class ScanState(TypedDict, total=False):
     # per type that has a document in force.
     in_force: dict[str, dict[str, dict[str, str]]]
     flagged: list[dict[str, Any]]
+    # Covenant tests due by the scan day on the scanned companies (`covenants.PeriodTest.as_json`),
+    # recorded by `create_ews_records`.
+    covenant_tests: list[dict[str, Any]]
     result: dict[str, Any]
 
 
@@ -78,14 +96,16 @@ async def scan_portfolio(state: ScanState) -> ScanState:
     s = get_settings()
     today = utcnow().date()
     async with get_sessionmaker()() as session:
-        inputs = await load_inputs(session)
+        inputs = await load_inputs(session, today)
         # A scan covers what its starter may see. Cron scans have no user and cover the bank.
         starter = await session.get(User, ctx.user_id) if ctx.user_id else None
     if starter is not None:
         inputs = [i for i in inputs if can_see(starter, i.company)]
     findings: dict[str, list[dict[str, Any]]] = {}
     in_force: dict[str, dict[str, dict[str, str]]] = {}
+    tests: list[dict[str, Any]] = []
     for inp in inputs:
+        tests += [t.as_json() for t in inp.covenant_tests]
         # Kept for companies without findings too: `create_ews_records` marks their older alerts.
         in_force[str(inp.company.id)] = {
             doc_type.value: {"document_id": str(d.id), "expiry_date": expiry.isoformat()}
@@ -113,11 +133,12 @@ async def scan_portfolio(state: ScanState) -> ScanState:
                 "utilization_pct": str(s.ews_utilization_pct),
                 "utilization_days": s.ews_utilization_days,
                 "doc_expiry_days": s.ews_doc_expiry_days,
+                "collateral_valuation_max_months": s.collateral_valuation_max_months,
             },
         },
         {cid: [f["trigger"] for f in fs] for cid, fs in findings.items()},
     )
-    return {"findings": findings, "in_force": in_force}
+    return {"findings": findings, "in_force": in_force, "covenant_tests": tests}
 
 
 def _source_key(metrics: dict[str, Any]) -> str:
@@ -191,22 +212,122 @@ async def _escalation_due(session: AsyncSession, sig: EarlyWarningSignal) -> boo
     )
 
 
+# Tags the covenant-tests migration leaves on old-form breach alerts (revision b5d9e3f72a14).
+LEGACY_SUPERSEDED = "legacy_superseded"
+LEGACY_FACILITY = "legacy_facility_id"
+
+
+async def _audit_superseded_breaches(session: AsyncSession) -> int:
+    """Write the audit event the covenant-tests migration couldn't (it can't extend the hash
+    chain) for each OPEN old-form breach alert it closed as superseded, and drop the tag so it
+    is written once. Returns how many."""
+    tagged = list(
+        await session.scalars(
+            select(EarlyWarningSignal)
+            .where(
+                EarlyWarningSignal.trigger == EwsTrigger.COVENANT_BREACH,
+                EarlyWarningSignal.metrics.has_key(LEGACY_SUPERSEDED),
+            )
+            .order_by(EarlyWarningSignal.id)
+        )
+    )
+    for sig in tagged:
+        sig.metrics = {k: v for k, v in sig.metrics.items() if k != LEGACY_SUPERSEDED}
+        await audit.record(
+            session,
+            action="ews.resolved",
+            entity_type="early_warning_signal",
+            entity_id=sig.id,
+            payload={
+                "from": EwsStatus.OPEN.value,
+                "to": EwsStatus.RESOLVED.value,
+                "note": sig.resolution_note,
+                "via": "covenant-tests migration (superseded old-form breach alert)",
+                "resolved_at": sig.resolved_at.isoformat() if sig.resolved_at else None,
+            },
+            actor_agent=SCAN,
+        )
+    return len(tagged)
+
+
+def _legacy_breach(
+    open_signals: list[EarlyWarningSignal], item: dict[str, Any]
+) -> EarlyWarningSignal | None:
+    """An old-form breach alert under investigation on the finding's facility, which the
+    covenant-tests migration kept and tagged: the scan adopts it rather than raising a new alert
+    (and a second escalation) for a breach credit already investigates."""
+    if item["trigger"] != EwsTrigger.COVENANT_BREACH.value:
+        return None
+    cited = item["metrics"].get("source_record_ids") or []
+    if not cited:
+        return None
+    return next(
+        (
+            sig
+            for sig in open_signals
+            if sig.trigger == EwsTrigger.COVENANT_BREACH
+            and (sig.metrics or {}).get(LEGACY_FACILITY) == cited[0]
+        ),
+        None,
+    )
+
+
+async def _current_covenant_results(
+    session: AsyncSession,
+    tests: list[dict[str, Any]],
+    findings: dict[str, list[dict[str, Any]]],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], int]:
+    """The scan's covenant tests and findings checked, under the scan lock, against the waivers
+    and covenants as they are now (`covenants.reconcile`): `scan_portfolio` worked them out
+    earlier, and a waiver approved or a renewal booked since must not be undone by them. A
+    COVENANT_BREACH finding whose test is now waived or no longer in force is dropped. Returns
+    the tests to record, the findings to write and how many breach findings were dropped."""
+    # Every facility and waiver, not an IN list of the scanned ones: a large bank's scan would pass
+    # the driver's bind-parameter limit (as in `_mark_not_in_force`).
+    facilities = {f.id: f for f in await session.scalars(select(Facility))} if tests else {}
+    waivers = await covenants.waivers_for(session) if tests else []
+    current_tests = covenants.reconcile(tests, facilities, waivers)
+    breached = {t["id"] for t in current_tests if t["status"] == CovenantTestStatus.BREACHED.value}
+    out: dict[str, list[dict[str, Any]]] = {}
+    dropped = 0
+    for company_id, items in findings.items():
+        kept = []
+        for item in items:
+            if item["trigger"] == EwsTrigger.COVENANT_BREACH.value:
+                cited = item["metrics"].get("source_record_ids") or []
+                if len(cited) < 2 or cited[1] not in breached:
+                    dropped += 1
+                    continue
+            kept.append(item)
+        if kept:
+            out[company_id] = kept
+    return current_tests, out, dropped
+
+
 async def create_ews_records(state: ScanState) -> ScanState:
     """Insert new signals; refresh the metrics of ones already open, flagging for a review those
     that are HIGH or CRITICAL and were never escalated (`raised_to_high`); mark open expiry signals
-    whose document is no longer in force. Safe to re-run."""
+    whose document is no longer in force. A refresh never lowers an open HIGH or CRITICAL alert.
+    Safe to re-run."""
     ctx = current()
     new: dict[str, list[str]] = {}
     raised: dict[str, list[str]] = {}
     refreshed = 0
     async with get_sessionmaker()() as session:
-        # One scan writes signals at a time, so two concurrent scans can't double-insert.
-        await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('ews_scan'))"))
+        # One scan writes signals at a time, so two concurrent scans can't double-insert. The
+        # waiver applier and booking take the same lock, so neither lands between the check below
+        # and the writes.
+        await covenants.lock_scan(session)
         # A pause since the scan started fails it here, before it writes anything. Once past this
         # check the scan is a run under way, which a pause doesn't kill: fan_out starts the reviews
         # for the signals written here without checking again, so none is left without one.
         await runtime.ensure_can_start(session, SCAN)
-        for company_id, items in state["findings"].items():
+        superseded = await _audit_superseded_breaches(session)
+        adopted = 0
+        tests, findings, dropped = await _current_covenant_results(
+            session, state.get("covenant_tests", []), state["findings"]
+        )
+        for company_id, items in findings.items():
             cid = uuid.UUID(company_id)
             open_signals = list(
                 await session.scalars(
@@ -226,9 +347,36 @@ async def create_ews_records(state: ScanState) -> ScanState:
                     ),
                     None,
                 )
+                legacy = _legacy_breach(open_signals, item) if match is None else None
+                if legacy is not None:
+                    before_ids = (legacy.metrics or {}).get("source_record_ids")
+                    adopted += 1
+                    await audit.record(
+                        session,
+                        action="ews.adopted",
+                        entity_type="early_warning_signal",
+                        entity_id=legacy.id,
+                        payload={
+                            "company_id": company_id,
+                            "status": legacy.status.value,
+                            "from_source_record_ids": before_ids,
+                            "to_source_record_ids": item["metrics"].get("source_record_ids"),
+                        },
+                        actor_agent=SCAN,
+                        actor_user_id=ctx.user_id,
+                    )
+                    match = legacy
                 if match is not None:
                     match.metrics = item["metrics"]
-                    match.severity = Severity(item["severity"])
+                    # Never lower an open HIGH or CRITICAL alert: resolving one is a credit
+                    # decision (routes/ews.py), and a lower severity on refresh would hand it back
+                    # to the RM, who may have changed the figure behind it (a valuation date, say).
+                    found = Severity(item["severity"])
+                    match.severity = (
+                        worst([match.severity, found])
+                        if match.severity in watchlist.SERIOUS
+                        else found
+                    )
                     refreshed += 1
                     if await _escalation_due(session, match):
                         raised.setdefault(company_id, []).append(str(match.id))
@@ -261,24 +409,35 @@ async def create_ews_records(state: ScanState) -> ScanState:
                     )
                 new.setdefault(company_id, []).append(str(sig_id))
         marked = await _mark_not_in_force(session, state["in_force"])
+        recorded = await covenants.record(
+            session, tests, actor_agent=SCAN, actor_user_id=ctx.user_id
+        )
         await session.commit()
     ctx.tool(
         "create_ews_records",
-        {"companies_with_findings": len(state["findings"])},
+        {"companies_with_findings": len(findings)},
         {
             "new_signals": sum(len(v) for v in new.values()),
             "refreshed_signals": refreshed,
             "raised_to_high": sum(len(v) for v in raised.values()),
             "marked_not_in_force": marked,
+            "covenant_tests_added": recorded["added"],
+            "covenant_tests_changed": recorded["changed"],
+            "covenant_breaches_dropped": dropped,
+            "legacy_breaches_adopted": adopted,
+            "legacy_breaches_audited": superseded,
         },
     )
     # One entry per company, so a company with both new signals and ones due an escalation gets one
     # review.
     return {
+        # Without the breach findings a waiver or renewal overtook, so fan_out counts what was
+        # written.
+        "findings": findings,
         "flagged": [
             {"company_id": c, "signal_ids": new.get(c, []), "raised_signal_ids": raised.get(c, [])}
             for c in {**new, **raised}
-        ]
+        ],
     }
 
 
@@ -288,12 +447,11 @@ async def fan_out(state: ScanState) -> ScanState:
     ctx = current()
     out = []
     async with get_sessionmaker()() as session:
-        existing = {
-            r.company_id: r
-            for r in await session.scalars(
-                select(AgentRun).where(AgentRun.parent_run_id == ctx.run_id)
-            )
-        }
+        children = list(
+            await session.scalars(select(AgentRun).where(AgentRun.parent_run_id == ctx.run_id))
+        )
+        existing = {r.company_id: r for r in children if r.agent_name == REVIEW}
+        existing_watch = {r.company_id: r for r in children if r.agent_name == WATCH_AGENT}
         for f in state["flagged"]:
             cid = uuid.UUID(f["company_id"])
             raised = f.get("raised_signal_ids", [])
@@ -318,6 +476,7 @@ async def fan_out(state: ScanState) -> ScanState:
                     "child_run_id": str(child.id),
                 }
             )
+        watch = await _propose_watchlist(session, set(state["in_force"]), existing_watch)
         await session.commit()
     total_findings = sum(len(v) for v in state["findings"].values())
     result = {
@@ -326,26 +485,90 @@ async def fan_out(state: ScanState) -> ScanState:
         "new_signals": sum(len(f["signal_ids"]) for f in state["flagged"]),
         "raised_to_high": sum(len(f["raised_signal_ids"]) for f in out),
         "reviews": out,
+        "watchlist_proposals": watch,
     }
     ctx.tool(
-        "fan_out", {"companies": len(out)}, {"child_run_ids": [o["child_run_id"] for o in out]}
+        "fan_out",
+        {"companies": len(out), "watchlist_candidates": len(watch)},
+        {
+            "child_run_ids": [o["child_run_id"] for o in out],
+            "watchlist_run_ids": [w["child_run_id"] for w in watch],
+        },
     )
     return {"result": result}
+
+
+async def _propose_watchlist(
+    session: AsyncSession, scanned: set[str], existing: dict[uuid.UUID | None, AgentRun]
+) -> list[dict[str, Any]]:
+    """Start a `proposal` run (PLACE_ON_WATCHLIST) for each scanned account the watchlist rule
+    picks (`services.watchlist.candidates`): a breached covenant test not waived, or a high or
+    critical alert open for WATCHLIST_PERSIST_DAYS. The person who started the scan is the
+    initiator; a credit officer approves (four-eyes)."""
+    ctx = current()
+    s = get_settings()
+    today = utcnow().date()
+    found = [r for r in await watchlist.reasons(session, s, today) if str(r.company_id) in scanned]
+    ids = {r.company_id for r in found}
+    companies = [
+        c for c in await session.scalars(select(Company).order_by(Company.id)) if c.id in ids
+    ]
+    picked = watchlist.candidates(
+        companies, found, await watchlist.recent_subjects(session, s, today), today
+    )
+    review_date = today + timedelta(days=s.watchlist_review_days)
+    names = {c.id: c.trading_name or c.legal_name for c in companies}
+    out = []
+    for cand in picked:
+        request = WatchlistIn(
+            level=cand.level.value,
+            action_plan=watchlist.PLAN_TEMPLATE,
+            review_date=review_date,
+            note=watchlist.SCAN_NOTE,
+        )
+        child = existing.get(cand.company_id) or await proposals.start_child(
+            session,
+            action=ActionType.PLACE_ON_WATCHLIST,
+            target_id=cand.company_id,
+            request=request,
+            parent_run_id=ctx.run_id,
+            user_id=ctx.user_id,
+            actor_agent=SCAN,
+        )
+        if child is None:
+            continue
+        out.append(
+            {
+                "company_id": str(cand.company_id),
+                "company_name": names[cand.company_id],
+                "from_level": cand.from_level.value,
+                "level": cand.level.value,
+                "reason_ids": [str(r.id) for r in cand.reasons],
+                "request": request.model_dump(mode="json"),
+                "child_run_id": str(child.id),
+            }
+        )
+    return out
 
 
 SCAN_CARD = AgentCard(
     title="Portfolio scan",
     purpose=(
         "Checks the accounts its starter can see against fixed early-warning rules (balance "
-        "drop, sustained utilisation, bounced cheques, licence or CR expiry, covenant breaches) "
+        "drop, sustained utilisation, bounced cheques, licence or CR expiry, a covenant's latest "
+        "test breached and not waived, out-of-date valuations) "
         "and starts one early-warning review per company with new signals, or open ones now high "
-        "or critical that were never escalated. No model is involved."
+        "or critical that were never escalated, and a watchlist proposal for each account whose "
+        "breached covenant test or long-open high alert puts it there. No model is involved."
     ),
     owner_role=Role.CREDIT_OFFICER,
     writes_without_approval=(
         "Creates early-warning signals and refreshes the metrics of open ones (rules, no model).",
         "Marks open expiry signals whose document is no longer in force.",
+        "Records covenant test results on their test dates (rules, no model).",
         "Starts one early-warning review run per flagged company.",
+        "Starts a watchlist proposal for an account with a breached covenant test or a high "
+        "alert open too long (rules, no model); a credit officer approves it.",
     ),
     limitations=(
         "Rule thresholds are fixed configuration values, not tuned on outcomes.",
@@ -355,7 +578,7 @@ SCAN_CARD = AgentCard(
 )
 
 
-@register_graph(SCAN, card=SCAN_CARD, starts=(REVIEW,))
+@register_graph(SCAN, card=SCAN_CARD, starts=(REVIEW, WATCH_AGENT))
 def build_scan() -> StateGraph[Any]:
     g: StateGraph[Any] = StateGraph(ScanState)
     g.add_node("scan_portfolio", scan_portfolio)
@@ -388,11 +611,27 @@ async def drive_scan(run_id: uuid.UUID) -> None:
         parent = await session.get(AgentRun, run_id)
         assert parent is not None
         reviews = (parent.result or {}).get("reviews", [])
-    for r in reviews:
-        await runtime.execute(
-            uuid.UUID(r["child_run_id"]),
-            {"company_id": r["company_id"], "signal_ids": r["signal_ids"]},
-        )
+        watch = (parent.result or {}).get("watchlist_proposals", [])
+    queued = [uuid.UUID(c["child_run_id"]) for c in (*reviews, *watch)]
+    # The children wait their turn as RUNNING runs: keep them touched so the orphan sweep
+    # (`runtime.fail_stale_runs`) doesn't take a queued child for one a stopped process left.
+    async with runtime.keep_alive(queued):
+        for r in reviews:
+            await runtime.execute(
+                uuid.UUID(r["child_run_id"]),
+                {"company_id": r["company_id"], "signal_ids": r["signal_ids"]},
+            )
+        for w in watch:
+            cid = uuid.UUID(w["company_id"])
+            await runtime.execute(
+                uuid.UUID(w["child_run_id"]),
+                proposals.graph_input(
+                    ActionType.PLACE_ON_WATCHLIST,
+                    cid,
+                    cid,
+                    WatchlistIn.model_validate(w["request"]),
+                ),
+            )
 
 
 # ---------------- child: review one company ----------------
@@ -697,6 +936,12 @@ _DOC_LABEL = {
 }
 
 
+_COLLATERAL_LABEL = {
+    "REAL_ESTATE": "real-estate security",
+    "ASSIGNMENT_OF_RECEIVABLES": "assignment of receivables",
+}
+
+
 def _sig_line(sig: dict[str, Any], currency: str) -> str:
     m = sig["metrics"]
     match sig["trigger"]:
@@ -722,6 +967,15 @@ def _sig_line(sig: dict[str, Any], currency: str) -> str:
             if days == 0:
                 return f"the {doc} expires today ({on})"
             return f"the {doc} expired on {on} ({count(-days, 'day')} ago)"
+        case "VALUATION_STALE":
+            kind = _COLLATERAL_LABEL.get(m["collateral_type"], "collateral")
+            if m["valuation_date"] is None:
+                return f"the {kind} has no valuation date on file"
+            return (
+                f"the {kind} was last valued on {m['valuation_date']} "
+                f"({count(int(m['age_days']), 'day')} ago; the limit is "
+                f"{count(int(m['max_months']), 'month')})"
+            )
         case _:
             test = f"{m['operator']} {m['threshold']}"
             return f"the {m['metric']} covenant ({test}) failed at {m['actual']}"

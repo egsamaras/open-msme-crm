@@ -5,6 +5,8 @@ import { useStartBlocked } from '@/auth'
 import { InspectionDrawer, TraceTimeline } from '@/components/InspectionDrawer'
 import { PausedNote } from '@/components/PausedNote'
 import { Badge, ErrorState } from '@/components/ui'
+import { WatchSummary } from '@/components/WatchlistPanel'
+import type { AccountDetail } from '@/api/queries'
 import { HEALTH, type Briefing } from '@/lib/briefing'
 import { PRODUCT_LABEL } from '@/lib/format'
 
@@ -48,8 +50,10 @@ function BriefingView({ b }: { b: Briefing }) {
   )
 }
 
+type Watch = Pick<AccountDetail, 'watch_status' | 'watch_since' | 'watch_review_date' | 'watch_plan'>
+
 /** Button that starts a briefing and opens the panel. Started on click, not in an effect. */
-export function BriefingButton({ companyId, companyName }: { companyId: string; companyName: string }) {
+export function BriefingButton({ companyId, companyName, watch }: { companyId: string; companyName: string; watch?: Watch }) {
   const start = useStartBriefing(companyId)
   const blocked = useStartBlocked('briefing')
   const pausedId = useId()
@@ -75,6 +79,7 @@ export function BriefingButton({ companyId, companyName }: { companyId: string; 
       {open && (
         <BriefingPanel
           companyName={companyName}
+          watch={watch}
           runId={start.data?.id ?? null}
           error={start.error}
           onRefresh={() => start.mutate()}
@@ -86,8 +91,9 @@ export function BriefingButton({ companyId, companyName }: { companyId: string; 
 }
 
 /** Slide-over co-pilot: a read-only briefing for a client meeting, built live. */
-function BriefingPanel({ companyName, runId, error, onRefresh, onClose }: {
+function BriefingPanel({ companyName, watch, runId, error, onRefresh, onClose }: {
   companyName: string
+  watch?: Watch
   runId: string | null
   error: Error | null
   onRefresh: () => void
@@ -124,6 +130,15 @@ function BriefingPanel({ companyName, runId, error, onRefresh, onClose }: {
           </button>
         </div>
         <div className="space-y-5 p-5 text-sm" aria-live="polite">
+          {watch && watch.watch_status !== 'STANDARD' && (
+            <section
+              aria-label="Watchlist"
+              className={`rounded-lg border px-3 py-2 ${watch.watch_status === 'REMEDIAL' ? 'border-rose-200 bg-rose-50 text-rose-900' : 'border-amber-200 bg-amber-50 text-amber-900'}`}
+            >
+              <WatchSummary account={watch} />
+              <p className="mt-0.5 text-xs">From the account record, not the model. Internal: not for the client.</p>
+            </section>
+          )}
           {error && <ErrorState error={error} onRetry={onRefresh} />}
           {status === 'FAILED' && <Badge tone="bad">The briefing failed. See the steps below.</Badge>}
           {run.data?.result ? (

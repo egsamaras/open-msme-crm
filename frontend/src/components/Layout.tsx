@@ -1,6 +1,7 @@
 import {
   Bot,
   Building2,
+  ChartPie,
   ClipboardCheck,
   Gauge,
   KanbanSquare,
@@ -28,6 +29,7 @@ const NAV: NavItem[] = [
   { to: '/accounts', label: 'Accounts', icon: Building2 },
   { to: '/deals', label: 'Pipeline', icon: KanbanSquare },
   { to: '/risk', label: 'Risk radar', icon: Radar },
+  { to: '/portfolio', label: 'Portfolio', icon: ChartPie },
   { to: '/approvals', label: 'Approvals', icon: ClipboardCheck },
   { to: '/audit', label: 'Audit trail', icon: ScrollText, roles: ['COMPLIANCE', 'ADMIN'] },
   { to: '/agents', label: 'Agent register', icon: Bot },

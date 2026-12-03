@@ -12,14 +12,22 @@ import { PausedNote } from '@/components/PausedNote'
 import { ACTION_LABEL, RUN_TONE, shortHash } from '@/lib/agents'
 import { Tabs } from '@/components/Tabs'
 import { Badge, Card, EmptyState, ErrorState, Loading, PageHeader } from '@/components/ui'
-import { countOf, formatDate, ROLE_LABEL, titleCase } from '@/lib/format'
+import { covenantText } from '@/lib/covenants'
+import { countOf, formatDate, formatRatio, ROLE_LABEL, titleCase } from '@/lib/format'
 
 type Payload = Record<string, unknown>
 
 const STATUS_TONE = { PENDING: 'warn', APPROVED: 'good', EDITED_AND_APPROVED: 'good', REJECTED: 'bad' } as const
 
 /** Editable fields per action type. Anything not listed is shown read-only. */
-const EDITABLE: Record<string, { key: string; label: string; type: 'text' | 'date' | 'textarea' }[]> = {
+type EditableField = {
+  key: string
+  label: string
+  type: 'text' | 'date' | 'textarea' | 'select'
+  options?: { value: string; label: string }[]
+}
+
+const EDITABLE: Record<string, EditableField[]> = {
   CREATE_TASK: [
     { key: 'title', label: 'Task', type: 'text' },
     { key: 'due_date', label: 'Due date', type: 'date' },
@@ -34,6 +42,124 @@ const EDITABLE: Record<string, { key: string; label: string; type: 'text' | 'dat
     { key: 'rm_task_title', label: 'Call task for the relationship manager', type: 'text' },
   ],
   FLAG_KYB: [{ key: 'reason', label: 'Reason for flagging', type: 'textarea' }],
+  CLEAR_KYB_FLAG: [{ key: 'rationale', label: 'Rationale (drafted by the agent)', type: 'textarea' }],
+  RESOLVE_SCREENING_HIT: [{ key: 'rationale', label: 'Rationale (drafted by the agent)', type: 'textarea' }],
+  REQUEST_COVENANT_WAIVER: [
+    { key: 'valid_until', label: 'Waived until (you may bring it forward, not extend it)', type: 'date' },
+    { key: 'rationale', label: 'Rationale (drafted by the agent)', type: 'textarea' },
+  ],
+  PLACE_ON_WATCHLIST: [
+    { key: 'level', label: 'Watch level', type: 'select', options: [{ value: 'WATCH', label: 'Watch' }, { value: 'REMEDIAL', label: 'Remedial' }] },
+    { key: 'action_plan', label: 'Action plan', type: 'textarea' },
+    { key: 'review_date', label: 'Next review (a task for the RM falls due then)', type: 'date' },
+    { key: 'rationale', label: 'Rationale (drafted by the agent)', type: 'textarea' },
+  ],
+  REMOVE_FROM_WATCHLIST: [{ key: 'rationale', label: 'Rationale (drafted by the agent)', type: 'textarea' }],
+}
+
+/**
+ * The editable fields for one card. On a watchlist move the account's current level is left out
+ * of the level choices: approving "move to the level it is at already" would change nothing and
+ * drop the reviewer's plan and date edits (the server skips it).
+ */
+function fieldsFor(item: Approval): EditableField[] {
+  const fields = EDITABLE[item.action_type] ?? []
+  const from = (item.proposed_payload as Payload).from_level
+  if (item.action_type !== 'PLACE_ON_WATCHLIST' || typeof from !== 'string') return fields
+  return fields.map((f) => (f.key === 'level' && f.options ? { ...f, options: f.options.filter((o) => o.value !== from) } : f))
+}
+
+/** Whether the card's level select offers a level other than the one proposed. */
+function levelEditable(fields: EditableField[], item: Approval): boolean {
+  const level = fields.find((f) => f.key === 'level')
+  return (level?.options ?? []).some((o) => o.value !== item.proposed_payload.level)
+}
+
+const DECISION_LABEL: Record<string, string> = { TRUE_MATCH: 'True match: flags the account', FALSE_POSITIVE: 'False positive: clears the match' }
+
+const KYB_LABEL: Record<string, string> = { VERIFIED: 'Verified', PENDING_RENEWAL: 'Pending renewal', FLAGGED: 'Flagged' }
+
+const WATCH_LABEL: Record<string, string> = { STANDARD: 'Standard', WATCH: 'Watch', REMEDIAL: 'Remedial' }
+const watchLabel = (level: string) => WATCH_LABEL[level] ?? level
+
+type CovenantTestFacts = { test_date: string; metric: string; operator: string; threshold: string; value?: string | null }
+
+type EvidenceItem = { id?: string | null; kind: string; label: string; value: string; date?: string | null }
+
+/** What a person asked for: their note, the outcome the rules set, and the evidence. Locked. */
+function PersonRequest({ item }: { item: Approval }) {
+  const id = useId()
+  const p = item.proposed_payload as Payload
+  const evidence = (p.evidence as EvidenceItem[] | undefined) ?? []
+  const pending = item.status === 'PENDING'
+  return (
+    <section aria-labelledby={id} className="space-y-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-800">
+      <h3 id={id} className="text-xs font-medium uppercase tracking-wide text-slate-500">The request (locked)</h3>
+      {typeof p.note === 'string' && (
+        <p>
+          <span className="text-slate-500">Note from {item.origin === 'SYSTEM' ? 'the automatic check' : (item.initiator_name ?? 'the requester')}: </span>
+          “{p.note}”
+        </p>
+      )}
+      {/* The card says where the request started from ("Proposed: from Watch"), never "level now":
+          from_level is fixed in the payload when the request was made, and the account may have moved
+          since (the server's approve_blocker says so). Only a pending card with no blocker speaks of
+          "now" or invites edits; a decided card is the record of what was asked. */}
+      {item.action_type === 'PLACE_ON_WATCHLIST' && typeof p.from_level === 'string' && (
+        <p>
+          <span className="text-slate-500">Proposed: </span>from <strong>{watchLabel(p.from_level)}</strong>
+          {typeof p.level === 'string' && <> to <strong>{watchLabel(p.level)}</strong></>}.
+          {pending && item.can_review && !item.approve_blocker &&
+            (p.from_level === 'STANDARD' ? ' You may change the level, plan and review date below.' : ' You may change the plan and review date below.')}
+        </p>
+      )}
+      {item.action_type === 'REMOVE_FROM_WATCHLIST' && typeof p.from_level === 'string' && (
+        <p>
+          <span className="text-slate-500">Proposed: </span>from <strong>{watchLabel(p.from_level)}</strong> to <strong>Standard</strong>.
+          {pending && !item.approve_blocker && ' No high alert or unwaived covenant breach is open now.'}
+        </p>
+      )}
+      {item.action_type === 'CREATE_TASK' && typeof p.kind === 'string' && typeof p.due_on === 'string' && (
+        <p>
+          <span className="text-slate-500">For: </span>
+          <strong>{p.kind === 'MATURITY' ? `the facility's renewal (matures ${formatDate(p.due_on)})` : `the annual credit review (due ${formatDate(p.due_on)})`}</strong>.
+          {' '}Approving opens a task; nothing renews by itself.
+        </p>
+      )}
+      {typeof p.decision === 'string' && (
+        <p><span className="text-slate-500">Decision asked for: </span><strong>{DECISION_LABEL[p.decision] ?? p.decision}</strong></p>
+      )}
+      {item.action_type === 'REQUEST_COVENANT_WAIVER' && typeof p.test === 'object' && p.test !== null && (() => {
+        const t = p.test as CovenantTestFacts
+        return (
+          <p>
+            <span className="text-slate-500">Covenant: </span>
+            <strong>{covenantText(t)}</strong>, test of {formatDate(t.test_date)}: actual {formatRatio(t.value)} (breached).
+            {typeof p.valid_until === 'string' && <> Waiver asked until <strong>{formatDate(p.valid_until)}</strong>; it covers later breached tests of the covenant up to that day.</>}
+          </p>
+        )
+      })()}
+      {typeof p.target_status === 'string' && (
+        <p><span className="text-slate-500">Status after approval: </span><strong>{KYB_LABEL[p.target_status] ?? p.target_status}</strong> (from the documents in force)</p>
+      )}
+      {evidence.length > 0 && (
+        <ul aria-label="Evidence" className="list-disc pl-5">
+          {evidence.map((e, i) => <li key={`${e.label}-${i}`}><span className="text-slate-500">{e.label}:</span> {e.value}</li>)}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+/** "proposed 2 Dec by an agent for Layla Rahman", or who asked, for a person's request. */
+function originLine(item: Approval): string {
+  const when = formatDate(item.created_at)
+  if (item.origin === 'PERSON') return `asked for by ${item.initiator_name ?? 'a person'} on ${when}; an agent drafted the rationale`
+  if (item.origin === 'SYSTEM') {
+    const by = item.initiator_name ? `, run by ${item.initiator_name}` : ''
+    return `asked for by an automatic check on ${when}${by}; an agent drafted the rationale`
+  }
+  return `proposed ${when} by an agent for ${item.initiator_name ?? 'system'}`
 }
 
 function PayloadEditor({ fields, value, onChange, disabled }: {
@@ -58,6 +184,10 @@ function PayloadEditor({ fields, value, onChange, disabled }: {
             <label htmlFor={id} className="text-xs text-slate-500">{f.label}</label>
             {f.type === 'textarea' ? (
               <textarea {...common} rows={6} onChange={(e) => onChange({ ...value, [f.key]: e.target.value })} />
+            ) : f.type === 'select' ? (
+              <select {...common} onChange={(e) => onChange({ ...value, [f.key]: e.target.value })}>
+                {(f.options ?? []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+              </select>
             ) : (
               <input {...common} type={f.type} onChange={(e) => onChange({ ...value, [f.key]: e.target.value || null })} />
             )}
@@ -79,31 +209,23 @@ function Discrepancies({ items }: { items: { kind: string; detail: string }[] })
   )
 }
 
-/** Proposed ownership register, from the declaration. Percentages are editable. */
-function OwnersEditor({ value, onChange, disabled }: { value: Payload; onChange: (v: Payload) => void; disabled: boolean }) {
-  const base = useId()
+/**
+ * Proposed ownership register, read-only. The register takes the percentages the company declared,
+ * so the server refuses any change to the owners; a reviewer who disagrees with them rejects.
+ */
+function OwnersRegister({ value }: { value: Payload }) {
   const owners = value.owners as Owner[]
   const total = owners.reduce((n, o) => n + Number(o.ownership_pct || 0), 0)
   return (
     <table className="w-full text-sm">
-      <caption className="pb-1 text-left text-xs text-slate-500">Register after approval</caption>
+      <caption className="pb-1 text-left text-xs text-slate-500">
+        Register after approval (the declared percentages; to disagree, reject)
+      </caption>
       <tbody className="divide-y divide-slate-100">
-        {owners.map((o, i) => (
+        {owners.map((o) => (
           <tr key={o.full_name}>
-            <th scope="row" className="py-1 text-left font-normal">
-              <label htmlFor={`${base}-${i}`}>{o.full_name}</label>
-            </th>
-            <td className="py-1 text-right">
-              <input
-                id={`${base}-${i}`}
-                disabled={disabled}
-                inputMode="decimal"
-                value={o.ownership_pct}
-                onChange={(e) => onChange({ ...value, owners: owners.map((x, j) => (j === i ? { ...x, ownership_pct: e.target.value } : x)) })}
-                className="w-20 rounded border border-slate-300 px-2 py-0.5 text-right tabular-nums disabled:bg-slate-50"
-              />
-              <span className="ml-1">%</span>
-            </td>
+            <th scope="row" className="py-1 text-left font-normal">{o.full_name}</th>
+            <td className="py-1 text-right tabular-nums">{o.ownership_pct}%</td>
           </tr>
         ))}
         <tr>
@@ -268,6 +390,8 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
   const paused = useApprovalPaused(item.run.agent_name)
   const pausedId = useId()
   const ackId = useId()
+  const staleId = useId()
+  const stale = item.approve_blocker ?? null
   const current = (item.edited_payload ?? item.proposed_payload) as Payload
   const [draft, setDraft] = useState<Payload>(current)
   const [note, setNote] = useState('')
@@ -277,8 +401,18 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
   const needsAck = warnings.length > 0 && !acknowledged
   const pending = item.status === 'PENDING'
   const editable = pending && item.can_review
-  const fields = EDITABLE[item.action_type] ?? []
+  const fields = fieldsFor(item)
   const edited = JSON.stringify(draft) !== JSON.stringify(item.proposed_payload)
+  // Two blockers the reviewer can fix here. A passed watchlist review date: once they pick another
+  // date, "Approve with my edits" goes through and the server checks the new date. A scan entry
+  // whose rule now picks another level: once they pick a level of their own, the server lets the
+  // reviewer's choice stand (the scan's rule binds only the scan's own level).
+  const dateFixable = stale !== null && stale.startsWith('The proposed review date')
+  const levelFixable = stale !== null && stale.startsWith("The scan's rule now picks") && levelEditable(fields, item)
+  const blocked = stale !== null && !(
+    (dateFixable && draft.review_date !== item.proposed_payload.review_date) ||
+    (levelFixable && draft.level !== item.proposed_payload.level)
+  )
 
   function approve(e: FormEvent) {
     e.preventDefault()
@@ -295,7 +429,7 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
             {item.company_id ? (
               <Link to={`/accounts/${item.company_id}`} className="hover:underline">{item.company_name}</Link>
             ) : 'No account'}{' '}
-            · proposed {formatDate(item.created_at)} by an agent for {item.initiator_name ?? 'system'}
+            · {originLine(item)}
           </p>
           {item.model_fingerprint && (
             <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-500">
@@ -310,7 +444,7 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
         </div>
       </div>
 
-      {typeof item.proposed_payload.rationale === 'string' && (
+      {typeof item.proposed_payload.rationale === 'string' && !fields.some((f) => f.key === 'rationale') && (
         <blockquote className="mt-3 border-l-2 border-violet-200 pl-3 text-sm text-slate-600">
           <span className="text-xs font-medium uppercase tracking-wide text-violet-700">Agent's reasoning</span>
           <p className="mt-0.5">{item.proposed_payload.rationale}</p>
@@ -322,10 +456,11 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
         {Array.isArray(item.proposed_payload.discrepancies) && (
           <Discrepancies items={item.proposed_payload.discrepancies as { kind: string; detail: string }[]} />
         )}
+        {(item.origin === 'PERSON' || item.origin === 'SYSTEM') && <PersonRequest item={item} />}
         {item.action_type === 'SUBMIT_CAM' ? (
           <CamEditor value={draft} onChange={setDraft} disabled={!editable} />
         ) : item.action_type === 'UPDATE_KYB_RECORD' ? (
-          <OwnersEditor value={draft} onChange={setDraft} disabled={!editable} />
+          <OwnersRegister value={draft} />
         ) : fields.length > 0 ? (
           <PayloadEditor fields={fields} value={draft} onChange={setDraft} disabled={!editable} />
         ) : (
@@ -374,8 +509,14 @@ function ApprovalCard({ item, onInspect, onResolved }: { item: Approval; onInspe
               </div>
             )}
             <PausedNote id={pausedId} reason={paused} />
+            {stale && (
+              <p id={staleId} className="text-sm text-amber-900">
+                {stale}
+                {levelFixable && ' Or pick another Watch level above and approve with your edit.'}
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
-              <button type="submit" disabled={resolve.isPending || paused !== null || needsAck} aria-describedby={[paused ? pausedId : '', needsAck ? ackId : ''].filter(Boolean).join(' ') || undefined} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60">
+              <button type="submit" disabled={resolve.isPending || paused !== null || needsAck || blocked} aria-describedby={[paused ? pausedId : '', needsAck ? ackId : '', blocked ? staleId : ''].filter(Boolean).join(' ') || undefined} className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60">
                 {edited ? 'Approve with my edits' : 'Approve'}
               </button>
               <button

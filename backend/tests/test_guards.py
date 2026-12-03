@@ -8,20 +8,29 @@ from typing import Any
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents import guards, llm, prompts, runtime
 from app.agents.graphs import cam, ews, kyb
 from app.db.seed import sid
 from app.db.session import get_sessionmaker
-from app.models import AgentRun, ApprovalItem, AuditEvent, Company, Document, EarlyWarningSignal
+from app.models import (
+    AgentRun,
+    ApprovalItem,
+    AuditEvent,
+    BeneficialOwner,
+    Company,
+    Document,
+    EarlyWarningSignal,
+)
 from app.models.base import utcnow
-from app.models.enums import AgentRunStatus, DocumentType, EwsTrigger, Severity
+from app.models.enums import AgentRunStatus, DocumentType, EwsTrigger, ScreeningStatus, Severity
 from app.services.kyb import ExtractedFields, reconcile
 from tests.conftest import login
 
 OASIS_DEAL = sid("deal", "oasis-clinics")  # working capital, in underwriting
+OASIS_OWNER = sid("owner", "oasis-clinics", 0)  # seeded as a possible sanctions match
 FALCON = sid("company", "falcon-steel")
 
 
@@ -523,6 +532,24 @@ async def _approval(client: AsyncClient, run_id: str) -> dict[str, Any]:
     return next(i for i in items if i["run"]["id"] == run_id)
 
 
+@pytest.fixture
+async def oasis_screened_clear(session: AsyncSession) -> Any:
+    """The screening gate would block approving Oasis' memo; this test is about the guards."""
+
+    async def owner_status(value: ScreeningStatus) -> None:
+        await session.execute(
+            update(BeneficialOwner)
+            .where(BeneficialOwner.id == OASIS_OWNER)
+            .values(sanctions_status=value)
+        )
+        await session.commit()
+
+    await owner_status(ScreeningStatus.CLEAR)
+    yield
+    await owner_status(ScreeningStatus.PENDING)
+
+
+@pytest.mark.usefixtures("oasis_screened_clear")
 async def test_an_ungrounded_figure_needs_the_reviewers_acknowledgement(
     client: AsyncClient, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:

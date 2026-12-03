@@ -28,11 +28,16 @@ import {
   type InteractionIn,
 } from '@/api/queries'
 import { AddTaskButton } from '@/components/AddTaskForm'
+import { CovenantSchedule } from '@/components/CovenantSchedule'
 import { DemoAgentPanel } from '@/components/DemoAgentPanel'
 import { InspectionDrawer } from '@/components/InspectionDrawer'
 import { NewDealButton } from '@/components/NewDealDialog'
-import { CheckButton, KYB_ROLES, UploadForm } from '@/components/KybPanel'
+import { CheckButton, KYB_ROLES, KybFlagBanner, UploadForm } from '@/components/KybPanel'
+import { ScreeningPanel } from '@/components/ScreeningPanel'
+import { statusTone } from '@/lib/screening'
 import { TaskList } from '@/components/TaskList'
+import { WatchlistPanel } from '@/components/WatchlistPanel'
+import { ReviewsDueCard } from '@/components/ReviewsDueCard'
 import { useAppInfo, useMe } from '@/auth'
 import { Badge, Card, EmptyState, ErrorState, Loading } from '@/components/ui'
 import {
@@ -85,8 +90,17 @@ export function OverviewTab({ account }: Props) {
   // The deal just opened from here, marked in the list until the page is left.
   const [newDealId, setNewDealId] = useState<string | null>(null)
   const name = account.trading_name ?? account.legal_name
+  const reviews = account.reviews_due ?? []
+  // Once shown for this account, the reviews card stays (saying nothing is due) after its last
+  // item clears. Recording the only review would otherwise unmount the card, heading included,
+  // and focus coming back from its dialog would fall to the page body.
+  const [reviewsShownFor, setReviewsShownFor] = useState<string | null>(null)
+  if (reviews.length > 0 && reviewsShownFor !== account.id) setReviewsShownFor(account.id)
+  const showReviews = reviews.length > 0 || reviewsShownFor === account.id
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      <WatchlistPanel account={account} />
+      {showReviews && <ReviewsDueCard items={reviews} showCompany={false} className="lg:col-span-2" />}
       {showDemo && (
         <div className="lg:col-span-2">
           <DemoAgentPanel companyId={account.id} />
@@ -153,7 +167,7 @@ export function OverviewTab({ account }: Props) {
 
 // ---------- Facilities ----------
 
-function FacilityCard({ f, currency }: { f: Facility; currency: string }) {
+function FacilityCard({ f, currency, companyId }: { f: Facility; currency: string; companyId: string }) {
   const pct = f.utilization_pct === null ? null : toNumber(f.utilization_pct)
   const threshold = toNumber(f.alert_threshold_pct)
   const data = f.history.map((p) => ({ date: p.as_of, pct: p.utilization_pct === null ? null : toNumber(p.utilization_pct) }))
@@ -193,19 +207,7 @@ function FacilityCard({ f, currency }: { f: Facility; currency: string }) {
           </LineChart>
         </ResponsiveContainer>
       </div>
-      {f.covenants.length > 0 && (
-        <div className="mt-3 border-t border-slate-100 pt-3 text-sm">
-          {f.covenants.map((c) => (
-            <div key={`${c.metric}${c.operator}${c.threshold}`} className="flex items-center justify-between gap-2">
-              <span>
-                Covenant: {c.metric} {c.operator} {c.threshold}
-                <span className="ml-1 text-xs text-slate-500">(actual {formatRatio(c.actual)}, {formatDate(c.tested_on)})</span>
-              </span>
-              {c.passes === null ? <Badge>Not testable</Badge> : c.passes ? <Badge tone="good">Pass</Badge> : <Badge tone="bad">Breach</Badge>}
-            </div>
-          ))}
-        </div>
-      )}
+      {f.covenants.length > 0 && <CovenantSchedule companyId={companyId} facilityId={f.id} live={f.covenants} />}
     </Card>
   )
 }
@@ -219,7 +221,7 @@ export function FacilitiesTab({ account }: Props) {
           <Card><EmptyState title="No facilities" /></Card>
         ) : (
           <div className="grid gap-4 xl:grid-cols-2">
-            {facilities.data!.map((f) => <FacilityCard key={f.id} f={f} currency={account.currency} />)}
+            {facilities.data!.map((f) => <FacilityCard key={f.id} f={f} currency={account.currency} companyId={account.id} />)}
           </div>
         )
       }
@@ -325,6 +327,7 @@ export function DocumentsTab({ account }: Props) {
   const [inspect, setInspect] = useState<string | null>(null)
   return (
     <div className="grid gap-4 lg:grid-cols-2">
+      <KybFlagBanner account={account} />
       <Section title="Beneficial owners" aside={<span className="text-xs text-slate-500">UBO at {account.ubo_threshold_pct}% or more</span>}>
         <ul className="divide-y divide-slate-100 text-sm">
           {account.owners.map((o) => (
@@ -335,6 +338,12 @@ export function DocumentsTab({ account }: Props) {
                 <div className="text-xs text-slate-500">
                   PEP {titleCase(o.pep_status).toLowerCase()} · sanctions {titleCase(o.sanctions_status).toLowerCase()}
                 </div>
+                {(o.sanctions_status !== 'CLEAR' || o.pep_status !== 'CLEAR') && (
+                  <div className="mt-1 flex gap-1">
+                    {o.sanctions_status !== 'CLEAR' && <Badge tone={statusTone(o.sanctions_status)}>Sanctions {o.sanctions_status === 'HIT' ? 'hit' : 'pending'}</Badge>}
+                    {o.pep_status !== 'CLEAR' && <Badge tone={statusTone(o.pep_status)}>PEP {o.pep_status === 'HIT' ? 'hit' : 'pending'}</Badge>}
+                  </div>
+                )}
               </div>
               <span className="tabular-nums">{toNumber(o.ownership_pct).toFixed(0)}%</span>
             </li>
@@ -388,6 +397,7 @@ export function DocumentsTab({ account }: Props) {
         </QueryState>
         {canCheck && <UploadForm companyId={account.id} />}
       </Section>
+      <ScreeningPanel companyId={account.id} />
       {inspect && <InspectionDrawer runId={inspect} onClose={() => setInspect(null)} />}
     </div>
   )

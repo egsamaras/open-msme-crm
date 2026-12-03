@@ -13,7 +13,10 @@ or reject it, and every step is written to a tamper-evident audit trail.
 > **Status: all five phases done.** All four agents work end to end in mock mode: the briefing
 > co-pilot, KYB document intake, the early-warning portfolio scan and credit memo drafting, each
 > with live progress, cited output and (where anything changes) a human approval with server-side
-> four-eyes rules. Browser end-to-end tests drive every flow in CI.
+> four-eyes rules. A fifth agent drafts the case for changes people ask for (clearing a KYB flag,
+> a screening decision, a covenant waiver, the watchlist), and the credit cycle around them is
+> covered: owner screening, credit decisions and booking, collateral, covenant testing dates,
+> reviews and renewals, and a portfolio view. Browser end-to-end tests drive every flow in CI.
 >
 > **Reference implementation, not production banking software.** Synthetic data only. See
 > [non-goals](#non-goals).
@@ -25,9 +28,10 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | Principle | How it's enforced |
 |---|---|
 | **Humans approve every consequential action** | LangGraph `interrupt()` before any write or outbound message; resume only through the approvals API. |
-| **Four-eyes on credit and compliance** | For credit memo submission, risk escalation and KYB changes the reviewer must be a different person with the right role — checked on the server. |
+| **Four-eyes on credit and compliance** | For credit memo submission, risk escalation, KYB changes (clearing a flag included), screening decisions, covenant waivers and watchlist changes the reviewer must be a different person with the right role — checked on the server. |
+| **People ask, agents draft, people approve** | A person never writes an approval directly. Asking for a change starts the proposal agent: fixed rules load the evidence and set the outcome, the model drafts only the rationale, and someone else approves. One live request per subject; a request that went stale while waiting can't be approved. |
 | **RMs see only their own accounts** | Decided in `backend/app/services/access.py` and enforced on every route: other RMs' accounts answer 404, and credit and compliance see the whole bank. When an account changes hands, the new RM takes over the previous RM's open work; past scans stay with whoever ran them. |
-| **The LLM never does the maths** | DSCR, leverage, utilisation and covenant tests come from tested `Decimal` code. Snapshots store raw inputs only, never pre-computed ratios. |
+| **The LLM never does the maths** | DSCR, leverage, utilisation, covenant tests, collateral coverage and LTV, and portfolio shares come from tested `Decimal` code. Snapshots store raw inputs only, never pre-computed ratios. |
 | **Every claim is cited** | Agent outputs carry the ids of the database records they used; unknown ids are rejected. |
 | **Tamper-evident audit** | Append-only table (a Postgres trigger blocks UPDATE, DELETE and TRUNCATE), with a SHA-256 hash chain you can verify. |
 | **Untrusted documents stay untrusted** | Text pulled from uploaded files is treated as data; the extraction step has no tools that write. |
@@ -39,7 +43,7 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | **Overrides are measured** | The Governance page (compliance and admin; `GET /api/governance/metrics`) shows, per agent and action, how often people approved a draft as is, edited it or rejected it, how long decisions took, the fields reviewers change most, why runs failed (citation, guard, pseudonymisation) and token use. Every edited approval shows what the reviewer changed, field by field. Deterministic counts; no model involved. |
 | **Runs without an API key** | Mock mode runs the real graphs, checkpointer and approvals with deterministic LLM output. Swap in Anthropic, or any OpenAI-compatible endpoint (vLLM, Ollama, LM Studio) to keep data in-house: [Running with a real model](docs/real-models.md) covers the setup and an eval harness, with a prompt-injection corpus, to score a model before you rely on it. A real provider is checked when the app starts: without `ANTHROPIC_API_KEY` (for `anthropic`) or `LLM_BASE_URL` and `LLM_MODEL` (for `openai_compatible`) it refuses to start and names the variable, and the header badge shows the provider and model (the model only to signed-in users, and a model named by a local path by its last part only). |
 
-## The four agents
+## The agents
 
 1. **Pre-meeting briefing** — account health, talking points, open gaps and up to two product
    ideas. Fixed rules choose the health status and which products to suggest (for example a
@@ -52,19 +56,64 @@ or reject it, and every step is written to a tamper-evident audit trail.
    readable expiry date, or one more than five years away (`KYB_MAX_VALIDITY_YEARS`), counts as a
    difference, so it is never verified on its own.
 3. **Early-warning scan** — fixed rules (balance drop over two months, working capital above 90%
-   for 30+ days, bounced cheques, licence or CR expiring, covenant breaches) find the signals; each
-   flagged company gets its own agent thread that explains the likely cause and drafts a follow-up.
-   High or critical signals go to a credit officer as an escalation (four-eyes); others become a
-   simulated email or a call task for the RM. Also runs from cron. Expiry looks only at the licence
-   and certificate in force, as the Accounts list does: for each, the verified document that
-   expires last. A verified renewal stops new alerts on the old document (it alerts in its own
+   for 30+ days, bounced cheques, licence or CR expiring, covenant breaches, out-of-date collateral
+   valuations) find the signals; each flagged company gets its own agent thread that explains the
+   likely cause and drafts a follow-up. High or critical signals go to a credit officer as an
+   escalation (four-eyes); others become a simulated email or a call task for the RM. An account
+   with an unwaived breached covenant test, or a high or critical alert open 30 days or more
+   (`WATCHLIST_PERSIST_DAYS`), is also proposed for the watchlist: the scan starts a Proposal
+   drafter run that a credit officer approves (four-eyes). Also runs from cron. Expiry looks only
+   at the licence and certificate in force, as the Accounts list does: for each, the verified
+   document that expires last. A verified renewal stops new alerts on the old document (it alerts in its own
    right if it expires within 30 days); an alert already open stays open until someone resolves
    it, and the next scan marks it on the Risk radar as no longer in force. Pending or rejected
    uploads change nothing.
 4. **Credit memo drafting** — ratios, pro-forma DSCR with the new facility and an indicative
    scorecard grade come from code, benchmarks from a static table; the model drafts six cited
    sections. A credit officer who didn't start the run edits and approves it, which moves the deal
-   to Approval and makes them its credit officer.
+   to Approval and makes them its credit officer. Collateral coverage and LTV join the locked
+   ratios. While an owner with 25% or more (`UBO_THRESHOLD_PCT`) has an open or confirmed
+   screening match, the memo can't be approved.
+5. **Proposal drafter** — for changes a person asks for: clear a KYB flag, decide a screening
+   match, waive a covenant test, put an account on or take it off the watchlist, or a renewal or
+   annual-review task. Code checks the request and sets the outcome; the model writes the
+   rationale for the reviewer; a second person approves. The portfolio scan uses it too, to
+   propose watchlist entries.
+
+## Credit workflows
+
+People do these; no agent decides them, and each step is audited.
+
+- **Owner screening.** Owners are screened against a fictional sanctions and PEP list (invented
+  names, demo-grade name matching, `SCREENING_MATCH_SCORE`). While an owner with 25% or more
+  (`UBO_THRESHOLD_PCT`) has an open or confirmed match, the credit memo can't be approved or the
+  facility booked; compliance asks for a decision and another person approves it.
+  RMs see an owner's status but never the screening requests.
+- **Credit decision and booking.** On a deal in Approval, a credit officer who neither owns nor
+  opened the deal nor drafted its credit memo records the decision (approved, approved with conditions, declined) with
+  amount, tenor, rate and covenants. The conditions are marked met one by one, then **Book
+  facility** creates the facility (no core-banking call). Booking is the only way a deal reaches Disbursed.
+- **Collateral.** The Security tab registers security per account, with coverage and LTV from
+  illustrative haircuts (exposure is sanctioned limits). The scan alerts on a property or
+  receivables valuation older than `COLLATERAL_VALUATION_MAX_MONTHS`.
+- **Covenant testing.** Covenants are tested at each quarter-end (or year-end) on that period's
+  figures. A breach can be waived for a window (`COVENANT_WAIVER_MAX_DAYS`) through a four-eyes
+  request; a waived test raises no alert.
+- **Watchlist.** The scan proposes Watch or Remedial for a lasting breach or alert; a credit
+  officer approves. A credit officer logs each review held with **Record review** (next review
+  date and plan); a Watch account past its review date that still has a reason (an unwaived
+  breached covenant test, or a high or critical alert open `WATCHLIST_PERSIST_DAYS` or more) is
+  proposed for Remedial. An account comes off only when nothing serious is open, and only a credit
+  officer or admin resolves a high or critical alert (an RM can mark it Investigating), so an RM
+  can't clear the watchlist gates alone.
+- **Reviews and renewals.** Facilities maturing within `RENEWAL_WINDOW_DAYS` and annual reviews
+  within `CREDIT_REVIEW_WINDOW_DAYS` show on the Command centre, with buttons to propose a
+  preparation task, start a renewal deal or record the review. `uv run python -m app.jobs.renewals`
+  asks for every task nobody has asked for yet; nothing renews by itself.
+- **Portfolio.** Exposure, drawn amounts and headroom by industry, country, product and more,
+  with concentration flags (`PORTFOLIO_SEGMENT_LIMIT_PCT`, `PORTFOLIO_OBLIGOR_LIMIT_PCT`) that only
+  draw attention. The only page that adds amounts across currencies, through an illustrative FX
+  table it labels as such.
 
 ## Screenshots
 
@@ -73,7 +122,7 @@ or reject it, and every step is written to a tamper-evident audit trail.
 | ![A credit officer reviews a drafted credit memo beside ratios the system computed](docs/screenshots/credit-memo-review.png) | ![The inspection drawer: every step, tool call and cited record of an agent run](docs/screenshots/inspection-drawer.png) |
 | **Credit memo review.** Ratios are computed in code and locked; the officer edits the prose. | **Inspect any run.** Steps, tool inputs and outputs, model calls and cited records. |
 | ![Compliance reviews an ownership change found by the KYB check](docs/screenshots/kyb-review.png) | ![Meeting briefing co-pilot with talking points, gaps and rule-based product ideas](docs/screenshots/briefing.png) |
-| **KYB four-eyes.** Deterministic findings, an editable register, a second person decides. | **Briefing co-pilot.** Rules pick the products; the model writes the pitch. |
+| **KYB four-eyes.** Deterministic findings, the declared register as found, a second person approves or rejects. | **Briefing co-pilot.** Rules pick the products; the model writes the pitch. |
 | ![Command centre with KPIs, approvals waiting and the portfolio scan](docs/screenshots/command-centre.png) | ![Audit trail with hash-chain verification](docs/screenshots/audit-trail.png) |
 | **Command centre.** | **Tamper-evident audit trail.** |
 | ![The agent register: a model card per agent with its data policy, guards, approvers and the kill switch](docs/screenshots/agent-register.png) | ![Governance metrics: approve, edit and reject rates per agent, time to decision, guard warnings and model usage](docs/screenshots/governance.png) |
@@ -152,11 +201,11 @@ A five-minute tour (use **View as** to switch persona). In development the Comma
 as a **Demo tour** card that ticks off each step as it happens; its **Take me there** buttons switch
 to the right persona and open the right page.
 
-1. **Risk radar** as the RM Layla Rahman (the planted anomalies are on her accounts): press **Run portfolio scan**. Four planted anomalies fire; each
-   company's review streams in and waits in **Approvals**. Approve or edit the simulated emails;
-   each approved one lands, marked `SIMULATED`, in the account's outbox under **Interactions**
+1. **Risk radar** as the RM Layla Rahman (the planted anomalies are on her accounts): press **Run portfolio scan**. Six alerts fire on four companies; each
+   company's review streams in and waits in **Approvals**. Approve or edit the simulated email to
+   Falcon Steel; once approved it lands, marked `SIMULATED`, in the account's outbox under **Interactions**
    (**View simulated email** on the decided card goes straight there).
-2. As the **credit officer**, approve the escalations for Dunes Freight and Oasis Clinics. The
+2. As the **credit officer**, approve the escalations for Dunes Freight, Oasis Clinics and Pearl Bay Foods. The
    alerts move to "investigating" and both of you get tasks. In development a card the RM can't
    approve offers **Review as Omar Faris (Credit officer)**, which hands it over without leaving
    the page; after each decision a line says what it did.
@@ -167,6 +216,17 @@ to the right persona and open the right page.
    declaration. As compliance, review the ownership changes and approve.
 5. Any account: **Prepare briefing**. Then open **Audit trail** as compliance and re-check the
    hash chain.
+
+More to try, all on Layla's accounts:
+
+- **Marina Cafe → Owners & documents**: **Ask to clear the flag**; approve it as compliance.
+- **Oasis Clinics → Owners & documents** as compliance: **Ask for a decision** on the screening
+  match; approve it as the admin.
+- **Pearl Bay Foods → Facilities**: **Request waiver** on the breached DSCR test; approve it as
+  the credit officer.
+- **Pipeline → Sadaf Build** as the credit officer: record a decision, mark the condition met and
+  book the facility.
+- **Portfolio**: concentration flags and the ten largest accounts.
 
 Optionally, still as compliance, open **Governance** (period: All time) to see what reviewers did
 with the drafts, including the memo section you edited in step 3, and **Agent register** for each
@@ -180,12 +240,16 @@ the header (development only) starts the whole tour over.
 records the model cited.
 
 The scan also runs from cron: `uv run python -m app.jobs.ews_scan` (from `backend/`). While the scan, the
-early-warning review or every agent is paused, it starts nothing, prints why and exits with status 1;
-a scan that ends FAILED (say, paused just after it started) also exits with status 1 and prints why.
-Its summary counts only the reviews that reached an approval as waiting; a review that failed (a
-blocking guard, say) is listed on stderr with its error, and the job exits with status 1.
+early-warning review, the Proposal drafter (it makes the watchlist entries) or every agent is paused,
+it starts nothing, prints why and exits with status 1; a scan that ends FAILED (say, paused just
+after it started) also exits with status 1 and prints why. Its summary counts as waiting only the
+reviews, and apart from them the watchlist proposals, that reached an approval; a review or proposal
+that failed (a blocking guard, say) is listed on stderr with its error, and the job exits with
+status 1.
 
 Copy `.env.example` to `.env` to change anything; every setting has a safe development default.
+The credit workflow settings (screening score, review interval and windows, valuation age, waiver
+length, watchlist timings, portfolio thresholds) are listed there with their defaults.
 `GOVERNANCE_COST_PER_1K_TOKENS` (unset by default) puts an illustrative cost beside the token
 counts on the Governance page; it is not a real price.
 
@@ -254,7 +318,11 @@ his task.
 currencies, with conventional and Islamic facilities (Murabaha, Ijara), six months of financials,
 26 weeks of utilisation, owners, documents, interactions and a pipeline. Five anomalies are planted
 for the agents to find: an expiring trade licence, a sharp balance drop, sustained high utilisation,
-bounced cheques, and a UBO declaration that disagrees with the record.
+bounced cheques, and a UBO declaration that disagrees with the record. For the credit workflows
+there are also a flagged account, a possible screening match, a deal waiting for its credit
+decision, a stale property valuation, a covenant breach, an account on the watchlist and a few
+reviews and renewals coming due. A fresh scan on Layla's accounts finds 6 alerts, 4 reviews and 1
+watchlist proposal.
 
 ## Development
 
@@ -274,7 +342,9 @@ resolve; draft a credit memo → credit officer edits and submits; KYB check →
 register, plus an upload with hidden instructions; briefing → audit chain; error states; and the
 development demo helpers (one-click sign-in, tour card, reviewer hand-off, outbox, new deal, new
 task, reset); and the governance controls (agent register, kill switch, the model call in the
-inspection drawer, Governance metrics after an edit-and-approve). Run
+inspection drawer, Governance metrics after an edit-and-approve); then clearing a KYB flag and a
+screening decision under four-eyes, a covenant waiver, taking an account off the watchlist, the
+Portfolio page, and a credit decision through booking. Run
 `npx playwright install chromium` once first.
 
 Backend tests run against a real Postgres database (`crm_test`, created by Docker Compose): they
@@ -294,6 +364,7 @@ for AI coding assistants (and humans) contributing to the repo.
 - [x] **Phase 3 — Agent infrastructure:** checkpointer, LLM providers (mock, Anthropic, OpenAI-compatible), tracing, approvals with four-eyes, live run stream, inspection drawer, audit trail page, demo agent.
 - [x] **Phase 4 — The four agents:** briefing co-pilot, KYB intake, early-warning scan with one thread per flagged company, credit memo with four-eyes submission; Risk radar page.
 - [x] **Phase 5 — Polish:** Playwright end-to-end flows in CI, error and not-found pages, database reset command, screenshots.
+- [x] **Banking depth:** proposal agent for people's requests, owner screening, credit decisions and booking, collateral, covenant testing and waivers, watchlist, reviews and renewals, portfolio view.
 
 ## Non-goals
 
@@ -303,6 +374,8 @@ for AI coding assistants (and humans) contributing to the repo.
   Each LLM call sends only an allowlist of fields, with people's names swapped for tokens
   (`app/agents/minimise.py`); that reduces what leaves, it doesn't make real data safe to send.
 - Credit decisions are always made by people. The system drafts and routes; it never approves.
+- The screening list, name matching, collateral haircuts, FX rates and concentration thresholds
+  are invented for the demo. Not a screening product, a collateral policy, market data or limits.
 
 ## License
 

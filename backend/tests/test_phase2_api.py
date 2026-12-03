@@ -212,11 +212,16 @@ async def test_credit_officer_disburses_approved_deal_only(client: AsyncClient) 
     r = await client.patch(f"/api/deals/{open_deal['id']}", json={"probability_pct": 50})
     assert r.status_code == 403
 
+    # Out of Approval: never to Disbursed by hand (booking does it), and Lost only once the
+    # credit decision is recorded (test_credit_decision.py).
     approved = await _deal_in(client, "APPROVAL")
     r = await client.patch(f"/api/deals/{approved['id']}", json={"stage": "DISBURSED"})
-    assert r.status_code == 200
-    assert r.json()["probability_pct"] == 100
-    assert r.json()["allowed_stages"] == []
+    assert r.status_code == 409
+    assert "book the facility" in r.json()["detail"]
+    r = await client.patch(f"/api/deals/{approved['id']}", json={"stage": "LOST"})
+    assert r.status_code == 409
+    assert "record the credit decision first" in r.json()["detail"]
+    assert (await client.get(f"/api/deals/{approved['id']}")).json()["allowed_stages"] == []
 
 
 async def test_create_deal_is_rm_only(client: AsyncClient) -> None:

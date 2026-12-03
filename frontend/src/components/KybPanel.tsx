@@ -1,14 +1,19 @@
 import { ShieldCheck } from 'lucide-react'
-import { useEffect, useId, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { useAgentRun, useRunStream } from '@/api/agents'
-import { useStartBlocked } from '@/auth'
+import { useMe, useStartBlocked } from '@/auth'
+import { proposeClearKybFlag } from '@/api/proposals'
+import type { AccountDetail } from '@/api/queries'
+import { ProposalDialog } from '@/components/ProposalDialog'
+import { canAskToClear } from '@/lib/kyb'
 import { useCheckDocument, useUploadDocument, type DocType } from '@/api/kyb'
 import { TraceTimeline } from '@/components/InspectionDrawer'
 import { PausedNote } from '@/components/PausedNote'
 import { Badge } from '@/components/ui'
 import { DOC_LABEL } from '@/lib/format'
+import { useReturnFocus } from '@/lib/useReturnFocus'
 
 export const KYB_ROLES = new Set(['RM', 'COMPLIANCE', 'ADMIN'])
 
@@ -99,5 +104,70 @@ export function UploadForm({ companyId }: { companyId: string }) {
       {upload.isError && <p role="alert" className="text-rose-700">{upload.error.message}</p>}
       {upload.data && <CheckProgress runId={upload.data.id} companyId={companyId} />}
     </form>
+  )
+}
+
+const KYB_LABEL: Record<string, string> = { VERIFIED: 'Verified', PENDING_RENEWAL: 'Pending renewal', FLAGGED: 'Flagged' }
+
+/**
+ * The FLAGGED banner on the Owners & documents tab: why it matters and, for those who may, a
+ * button to ask for the flag to be cleared (a compliance officer other than you approves).
+ */
+export function KybFlagBanner({ account }: { account: AccountDetail }) {
+  const me = useMe().data
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
+  const returnFocus = useReturnFocus(sectionRef, account)
+  if (account.kyb_status !== 'FLAGGED') return null
+  const waiting = account.open_proposals?.find((p) => p.action === 'CLEAR_KYB_FLAG')
+  // A confirmed sanctions or PEP hit on an owner keeps the flag: the server refuses the request.
+  const confirmedHit = account.owners.some((o) => o.sanctions_status === 'HIT' || o.pep_status === 'HIT')
+  const target = !confirmedHit && account.kyb_clear_target ? KYB_LABEL[account.kyb_clear_target] : null
+  const close = () => {
+    setOpen(false)
+    returnFocus(triggerRef.current)
+  }
+  return (
+    <section ref={sectionRef} tabIndex={-1} aria-label="KYB flag" className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-900 focus:outline-none lg:col-span-2">
+      <p className="font-medium">KYB is flagged.</p>
+      <p className="mt-0.5">
+        {confirmedHit
+          ? 'The flag stays while an owner has a confirmed screening hit.'
+          : `Clearing the flag needs a compliance officer's approval.${target ? ` It would move to ${target}, from the documents in force.` : ''}`}
+      </p>
+      {confirmedHit ? null : waiting ? (
+        <p className="mt-2">
+          A request to clear it is waiting for approval.{' '}
+          <Link to={waiting.approval_id ? `/approvals#approval-${waiting.approval_id}` : '/approvals'} className="font-medium underline">
+            Approvals
+          </Link>
+        </p>
+      ) : (
+        canAskToClear(me?.role, me?.id, account) && (
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => setOpen(true)}
+            className="mt-2 inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-medium text-rose-800 hover:bg-rose-100"
+          >
+            <ShieldCheck className="size-4" aria-hidden /> Ask to clear the flag
+          </button>
+        )
+      )}
+      {open && (
+        <ProposalDialog
+          title="Ask to clear the KYB flag"
+          companyId={account.id}
+          send={(note) => proposeClearKybFlag(account.id, note)}
+          onClose={close}
+        >
+          <p className="text-slate-600">
+            {account.trading_name ?? account.legal_name}.{' '}
+            {target ? <>Will move to <strong>{target}</strong>, worked out from the documents in force.</> : null}
+          </p>
+        </ProposalDialog>
+      )}
+    </section>
   )
 }
