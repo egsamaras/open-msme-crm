@@ -37,6 +37,15 @@ updates:
       npm-runtime:
         dependency-type: production
         update-types: [minor, patch]
+    ignore:
+      # TypeScript majors wait until openapi-typescript (generate:api, check:api) accepts them;
+      # 7.13 still needs typescript ^5, and TypeScript 7.0 has no compiler API.
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
+      # Node types follow the Node runtime major (node-version in ci.yml, the node base image),
+      # which the docker entry holds back too; raise all three together by hand.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
 
   - package-ecosystem: github-actions
     directory: /
