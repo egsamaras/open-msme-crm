@@ -4,6 +4,14 @@
 # GitHub release with the OpenAPI document attached.
 # A tag runs this file as it is in the tagged commit. Never tag or run it from an agent.
 #
+# Dry run: Actions > Release > "Run workflow" on main runs every job but publishes nothing. It
+# checks out, installs, logs in to GHCR, builds both images and passes the release files from
+# verify to release; it skips the CI-passed check, the tag comparison, the image push, the GitHub
+# release and the visibility warning. Run it after merging a Dependabot update to an action this
+# file uses, before tagging. It refuses any branch but main: a dispatch runs that branch's copy of
+# this file and its actions with the jobs' write tokens, so only reviewed, merged code may run.
+# Not covered: metadata-action's semver tags, which only a tag ref produces.
+#
 # Release checklist (maintainer):
 #   1. Tag a commit on main whose CI is green: git tag vX.Y.Z <sha> && git push origin vX.Y.Z.
 #      If CI was still running, the verify job fails; re-run it once CI is green.
@@ -18,6 +26,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch: # dry run, see above
 
 permissions:
   contents: read
@@ -36,23 +45,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # all of main's history, for the ancestry check
+      - name: A dry run runs only on main
+        if: github.event_name != 'push'
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run the dry run on main, not $GITHUB_REF"
+            exit 1
+          fi
       - name: The tagged commit is on main
+        if: github.event_name == 'push'
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main; tag a commit on main"
             exit 1
           fi
       - name: Every CI job passed for the tagged commit
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 .github/scripts/ci_passed.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: Tag matches the version in backend/pyproject.toml and frontend/package.json
         id: version
+        env:
+          DRY_RUN: ${{ github.event_name != 'push' }}
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("backend/pyproject.toml", "rb"))["project"]["version"])')
           web=$(python3 -c 'import json; print(json.load(open("frontend/package.json"))["version"])')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+          if [ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match v$version (backend/pyproject.toml)"
             exit 1
           fi
@@ -108,7 +128,7 @@ jobs:
         run: echo "name=ghcr.io/${OWNER,,}/open-msme-crm-${NAME}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
+        with: # a login publishes nothing, so a dry run logs in too
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -128,7 +148,7 @@ jobs:
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
-          push: true
+          push: ${{ github.event_name == 'push' }} # a dry run only builds
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: ${{ matrix.build-args }}
@@ -145,7 +165,14 @@ jobs:
         with:
           name: release-files
           path: dist
+      - name: The release files arrived (dry run)
+        if: github.event_name != 'push'
+        run: |
+          test -s dist/openapi.json
+          test -s dist/notes.md
+          echo "Dry run: nothing was published. Release notes:" && cat dist/notes.md
       - name: Create the GitHub release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -157,6 +184,7 @@ jobs:
             --notes-file dist/notes.md \
             --verify-tag $prerelease
       - name: Warn if an image is not publicly pullable (a first release starts private)
+        if: github.event_name == 'push'
         env:
           OWNER: ${{ github.repository_owner }}
         run: |

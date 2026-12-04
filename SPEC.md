@@ -966,7 +966,8 @@ characters and never in the OpenAPI document. API docs: Swagger UI at `/api/docs
 
 Releases: a `vX.Y.Z` tag that equals the pyproject version publishes the api and web images to
 GHCR (`ghcr.io/<owner>/open-msme-crm-api` and `-web`) and a GitHub release whose notes are that
-version's `CHANGELOG.md` section, with `openapi.json` attached. The api image defaults to
+version's `CHANGELOG.md` section, with `openapi.json` attached. Running the workflow by hand is a
+dry run: the same jobs, both images built, nothing published. The api image defaults to
 `ENVIRONMENT=production`: it refuses to start without a 32-character `JWT_SECRET` and seeds
 nothing (the demo users share one password); the compose demo sets development. The images are
 the demo shape, not a hardened deployment (section 9). A first GHCR push is private; the maintainer makes both

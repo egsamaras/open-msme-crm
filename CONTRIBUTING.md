@@ -90,7 +90,10 @@ every week, so a new advisory against an unchanged lockfile still turns up. Code
    in `frontend/` (updates `package-lock.json`), and `npm run generate:api` in `frontend/`
    (updates `openapi.json`, whose `info.version` comes from pyproject). All five files must show
    the same version; run the full check line before you merge.
-2. Merge that to `main` and wait for CI to pass on the merge commit.
+2. Merge that to `main` and wait for CI to pass on the merge commit. If Dependabot has moved
+   an action that `release.yml` uses since the last release, do a dry run first: Actions,
+   Release, "Run workflow" on `main` (it refuses other branches). It runs every job, including
+   the GHCR login and both image builds, but publishes nothing.
 3. Tag that commit `vX.Y.Z` and push the tag. `release.yml` refuses a commit that is not on
    `main` or whose CI is not green.
 4. After the first release only: make the `open-msme-crm-api` and `open-msme-crm-web` packages

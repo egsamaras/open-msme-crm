@@ -12,7 +12,10 @@ and fails if there is none.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- A release dry run: running the Release workflow by hand (Actions, "Run workflow") builds both
+  images and passes the release files between jobs, but publishes nothing.
 
 ## [0.1.0] - 2026-12-03
 

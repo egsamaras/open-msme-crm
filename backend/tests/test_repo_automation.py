@@ -74,9 +74,9 @@ def test_only_the_release_jobs_that_need_it_can_write() -> None:
     }
 
 
-def test_release_runs_only_on_version_tags_and_checks_before_publishing() -> None:
+def test_release_runs_on_version_tags_or_by_hand_and_checks_before_publishing() -> None:
     wf = _workflow("release.yml")
-    assert wf["on"] == {"push": {"tags": ["v*"]}}
+    assert wf["on"] == {"push": {"tags": ["v*"]}, "workflow_dispatch": None}
     jobs = wf["jobs"]
     assert jobs["images"]["needs"] == "verify"
     assert jobs["release"]["needs"] == ["verify", "images"]
@@ -85,6 +85,69 @@ def test_release_runs_only_on_version_tags_and_checks_before_publishing() -> Non
     assert '"$GITHUB_REF_NAME" != "v$version"' in verify
     assert ".github/scripts/changelog_section.py" in verify
     assert "diff -u ../frontend/openapi.json" in verify
+
+
+PUSH_ONLY = "github.event_name == 'push'"
+DRY_ONLY = "github.event_name != 'push'"
+
+# In the jobs that hold write tokens, the only steps a dry run may run. Any other step there must
+# be gated on PUSH_ONLY, so a new publishing step fails this test until it is gated.
+DRY_RUN_STEPS = {
+    "images": [
+        "actions/checkout",
+        "Image name (GHCR needs a lower-case owner)",
+        "docker/setup-buildx-action",
+        "docker/login-action",
+        "docker/metadata-action",
+        "docker/build-push-action",
+    ],
+    "release": ["actions/download-artifact", "The release files arrived (dry run)"],
+}
+
+
+def _label(step: dict[str, Any]) -> str:
+    return str(step.get("name") or str(step.get("uses", "")).split("@")[0])
+
+
+def test_a_release_dry_run_publishes_nothing() -> None:
+    """A manual run (workflow_dispatch) is a dry run, on main only. It skips the main and CI
+    checks and (through DRY_RUN) the tag comparison, and in the jobs that hold write tokens it
+    runs only the steps listed above; build-push-action pushes only for a pushed tag."""
+    jobs = _workflow("release.yml")["jobs"]
+
+    def step(job: str, label: str) -> dict[str, Any]:
+        found = [s for s in _steps(jobs[job]) if label in _label(s)]
+        assert len(found) == 1, (job, label)
+        return found[0]
+
+    main_only = step("verify", "dry run runs only on main")
+    assert main_only["if"] == DRY_ONLY
+    assert '"$GITHUB_REF" != "refs/heads/main"' in main_only["run"]
+    assert _steps(jobs["verify"]).index(main_only) == 1  # right after checkout
+    assert step("verify", "The tagged commit is on main")["if"] == PUSH_ONLY
+    assert step("verify", "Every CI job passed")["if"] == PUSH_ONLY
+    tag = step("verify", "Tag matches")
+    assert "if" not in tag  # it also outputs the version the release notes need
+    assert tag["env"]["DRY_RUN"] == "${{ github.event_name != 'push' }}"
+    assert '[ "$DRY_RUN" != "true" ] && [ "$GITHUB_REF_NAME" != "v$version" ]' in tag["run"]
+    build = step("images", "docker/build-push-action")["with"]
+    assert build["push"] == "${{ github.event_name == 'push' }}"
+    assert "outputs" not in build and "load" not in build
+    assert "if" not in step("verify", "actions/upload-artifact")
+
+    for job, allowed in DRY_RUN_STEPS.items():
+        for s in _steps(jobs[job]):
+            label = _label(s)
+            if label in allowed:
+                if label == "The release files arrived (dry run)":
+                    assert s["if"] == DRY_ONLY
+                else:
+                    assert "if" not in s, (job, label)
+            else:
+                assert s.get("if") == PUSH_ONLY, f"{job}: {label} must be gated on {PUSH_ONLY}"
+        labels = [_label(s) for s in _steps(jobs[job])]
+        assert all(a in labels for a in allowed), (job, allowed, labels)
+    assert set(jobs) == {"verify", "images", "release"}
 
 
 def test_scripts_named_in_workflows_exist() -> None:
