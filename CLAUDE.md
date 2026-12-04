@@ -455,8 +455,12 @@ icons); a wide table with nothing focusable inside goes in `ScrollArea` (`compon
   bumps `backend/pyproject.toml` and `frontend/package.json`, then runs `uv lock` (backend),
   `npm install --package-lock-only` and `npm run generate:api` (frontend) so `uv.lock`,
   `package-lock.json` and `openapi.json` carry the same version (see CONTRIBUTING "Releases"),
-  and renames that section. Never tag, push a tag or run the release from
-  an agent. `tests/test_repo_automation.py` guards the workflow permissions and gates.
+  and renames that section. A manual run (`workflow_dispatch`) on main is a dry run: the main
+  and CI-passed checks, the image push, the GitHub release and the visibility warning run only
+  for `github.event_name == 'push'`, and the tag comparison is skipped through `DRY_RUN`. In the
+  images and release jobs, any step not on the dry-run list in `tests/test_repo_automation.py`
+  must be gated on the push event; the test fails until it is. Never tag, push a
+  tag or run the release from an agent. `tests/test_repo_automation.py` guards the workflow permissions and gates.
 - Thin route handlers; logic lives in `app/services/` and `app/agents/`.
 - Synthetic data only. No real names of banks, customers or people in seed data.
 
