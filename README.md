@@ -187,7 +187,7 @@ address and make the proxy overwrite the header, never append to it. Running the
 
 ## Quick start
 
-To develop, you need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22+.
+To develop, you need Docker, [uv](https://docs.astral.sh/uv/) and Node.js 22.22.2+ or 24.15+ (what jsdom 31, used by the frontend tests, needs).
 
 ```bash
 git clone https://github.com/egsamaras/open-msme-crm.git && cd open-msme-crm
