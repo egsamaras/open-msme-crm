@@ -5,7 +5,7 @@
 # Base images are pinned by digest, so a release's image is reproducible; Dependabot's docker
 # entry moves the tag and the digest together (keep both python lines on the same one).
 
-FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS build
 COPY --from=uv /uv /usr/local/bin/uv
