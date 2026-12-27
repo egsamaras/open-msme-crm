@@ -66,6 +66,9 @@ function AddTaskForm({ companyId, onCancel, onAdded }: { companyId?: string; onC
 
   function submit(e: FormEvent) {
     e.preventDefault()
+    // The button stays focusable while sending: disabling it would drop focus out of the form and
+    // Escape would stop working. So a second press is ignored here instead.
+    if (create.isPending) return
     const t = title.trim()
     const problem = !company
       ? 'Choose an account.'
@@ -110,7 +113,7 @@ function AddTaskForm({ companyId, onCancel, onAdded }: { companyId?: string; onC
         <button type="button" onClick={onCancel} disabled={create.isPending} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60">
           Cancel
         </button>
-        <button type="submit" disabled={create.isPending} className="rounded-lg bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700 disabled:opacity-60">
+        <button type="submit" aria-disabled={create.isPending} className="rounded-lg bg-brand-600 px-3 py-1.5 font-medium text-white hover:bg-brand-700 aria-disabled:opacity-60">
           {create.isPending ? 'Adding…' : 'Add task'}
         </button>
       </div>

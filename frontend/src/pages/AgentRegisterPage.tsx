@@ -107,7 +107,9 @@ function PauseDialog({ target, onClose }: { target: Target; onClose: () => void 
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    if (tooShort) return
+    // The button stays focusable while sending: disabling it would drop focus out of the dialog and
+    // Escape would stop working. So a second press is ignored here instead.
+    if (tooShort || mutation.isPending) return
     mutation.mutate({ agent_name: target.agentName, reason: reason.trim() }, { onSuccess: onClose })
   }
 
@@ -155,8 +157,9 @@ function PauseDialog({ target, onClose }: { target: Target; onClose: () => void 
           </button>
           <button
             type="submit"
-            disabled={mutation.isPending || tooShort}
-            className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-60 ${target.action === 'pause' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}
+            disabled={tooShort}
+            aria-disabled={mutation.isPending || undefined}
+            className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-60 aria-disabled:opacity-60 ${target.action === 'pause' ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}
           >
             {mutation.isPending ? `${verb === 'Pause' ? 'Pausing' : 'Resuming'}…` : verb}
           </button>
