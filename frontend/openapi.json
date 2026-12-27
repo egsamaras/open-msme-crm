@@ -1570,6 +1570,7 @@
           "file": {
             "contentMediaType": "application/octet-stream",
             "description": ".txt, .json or .pdf, up to 1 MB",
+            "format": "binary",
             "title": "File",
             "type": "string"
           }
