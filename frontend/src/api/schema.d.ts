@@ -1933,6 +1933,7 @@ export interface components {
             doc_type: components["schemas"]["DocumentType"];
             /**
              * File
+             * Format: binary
              * @description .txt, .json or .pdf, up to 1 MB
              */
             file: string;

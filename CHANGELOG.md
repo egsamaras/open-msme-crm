@@ -17,6 +17,11 @@ and fails if there is none.
 - A release dry run: running the Release workflow by hand (Actions, "Run workflow") builds both
   images and passes the release files between jobs, but publishes nothing.
 
+### Security
+
+- `orjson`, which has four published vulnerabilities and no fixed release, is no longer installed.
+  The LangChain packages that brought it in now use `meteorjson`, a maintained stand-in for it.
+
 ## [0.1.0] - 2026-12-03
 
 The first release. All data is synthetic; this is not production banking software.
