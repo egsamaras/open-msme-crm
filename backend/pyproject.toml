@@ -1,6 +1,6 @@
 [project]
 name = "open-msme-crm"
-version = "0.1.0"
+version = "0.1.1"
 description = "Agentic MSME corporate-banking CRM with human-in-the-loop controls"
 readme = "../README.md"
 license = "Apache-2.0"
