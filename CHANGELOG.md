@@ -12,7 +12,20 @@ and fails if there is none.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- A release dry run: running the Release workflow by hand (Actions, "Run workflow") builds both
+  images and passes the release files between jobs, but publishes nothing.
+
+### Fixed
+
+- Escape closes a dialog again after the server refuses what you sent: New deal, Add task, the
+  annual credit review, pausing or resuming agents, and the demo reset.
+
+### Security
+
+- `orjson`, which has four published vulnerabilities and no fixed release, is no longer installed.
+  The LangChain packages that brought it in now use `meteorjson`, a maintained stand-in for it.
 
 ## [0.1.0] - 2026-12-03
 
