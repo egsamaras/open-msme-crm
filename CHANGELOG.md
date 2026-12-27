@@ -12,10 +12,20 @@ and fails if there is none.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
+A security and maintenance release. Upgrading from 0.1.0 needs no database migration and no new
+settings.
+
 ### Added
 
 - A release dry run: running the Release workflow by hand (Actions, "Run workflow") builds both
   images and passes the release files between jobs, but publishes nothing.
+
+### Changed
+
+- Updated the backend and frontend libraries, among them FastAPI, LangGraph, LangChain and React
+  Router. Frontend development now needs Node 22.22.2 or later, or 24.15 or later.
 
 ### Fixed
 
@@ -25,7 +35,8 @@ and fails if there is none.
 ### Security
 
 - `orjson`, which has four published vulnerabilities and no fixed release, is no longer installed.
-  The LangChain packages that brought it in now use `meteorjson`, a maintained stand-in for it.
+  The LangChain packages that brought it in now use `meteorjson`, a temporary stand-in.
+  The 0.1.0 api image contains `orjson`, so upgrade.
 
 ## [0.1.0] - 2026-12-03
 
@@ -93,5 +104,6 @@ The first release. All data is synthetic; this is not production banking softwar
   runs weekly so the audits see new advisories, and npm advisories with no fix are waived per
   advisory with a review date.
 
-[Unreleased]: https://github.com/egsamaras/open-msme-crm/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/egsamaras/open-msme-crm/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/egsamaras/open-msme-crm/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/egsamaras/open-msme-crm/releases/tag/v0.1.0

@@ -6439,7 +6439,7 @@
   "info": {
     "description": "An agentic CRM for MSME corporate banking. Agents draft and propose; every change they propose\nwaits for a person to approve it.\n\n- **Synthetic data only.** Every company, person and figure is made up.\n- **Sign-in** sets an HttpOnly session cookie (`POST /api/auth/login`); send it with each call.\n- **Mock LLM by default** (`LLM_PROVIDER=mock`): the real graphs run with fixed model answers.\n- The full specification is `SPEC.md` in the repository.\n",
     "title": "Open MSME CRM",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "openapi": "3.1.0",
   "paths": {
