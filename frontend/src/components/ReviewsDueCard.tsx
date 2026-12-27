@@ -28,6 +28,9 @@ function ReviewDialog({ item, onClose }: { item: ReviewDue; onClose: () => void 
   useEffect(() => textRef.current?.focus(), [])
   function submit(e: FormEvent) {
     e.preventDefault()
+    // The button stays focusable while sending: disabling it would drop focus out of the dialog and
+    // Escape would stop working. So a second press is ignored here instead.
+    if (record.isPending) return
     if (trimmed.length >= NOTE_MIN) record.mutate({ companyId: item.company_id, note: trimmed }, { onSuccess: onClose })
   }
   const dismiss = () => !record.isPending && onClose()
@@ -66,8 +69,9 @@ function ReviewDialog({ item, onClose }: { item: ReviewDue; onClose: () => void 
             </button>
             <button
               type="submit"
-              disabled={record.isPending || trimmed.length < NOTE_MIN}
-              className="rounded-lg bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700 disabled:opacity-60"
+              disabled={trimmed.length < NOTE_MIN}
+              aria-disabled={record.isPending || undefined}
+              className="rounded-lg bg-brand-600 px-4 py-2 font-medium text-white hover:bg-brand-700 disabled:opacity-60 aria-disabled:opacity-60"
             >
               {record.isPending ? 'Saving…' : 'Record review'}
             </button>
