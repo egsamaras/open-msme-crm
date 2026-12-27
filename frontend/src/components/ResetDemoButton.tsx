@@ -16,6 +16,12 @@ export function ResetDemoButton() {
   const cancelRef = useRef<HTMLButtonElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
 
+  function wipe() {
+    // The button stays focusable while sending: disabling it would drop focus out of the dialog and
+    // Escape would stop working. So a second press is ignored here instead.
+    if (!reset.isPending) reset.mutate()
+  }
+
   function close() {
     if (reset.isPending) return
     setOpen(false)
@@ -72,9 +78,9 @@ export function ResetDemoButton() {
               </button>
               <button
                 type="button"
-                onClick={() => reset.mutate()}
-                disabled={reset.isPending}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+                onClick={wipe}
+                aria-disabled={reset.isPending}
+                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 aria-disabled:opacity-60"
               >
                 {reset.isPending ? 'Resetting…' : 'Wipe and re-seed'}
               </button>
